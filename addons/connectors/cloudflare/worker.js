@@ -42,6 +42,15 @@ async function connectorAuth(request,env){
  const value=request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1]||'';
  const a=await hash(value),b=await hash(env.CONNECTOR_SECRET);let mismatch=0;for(let i=0;i<a.length;i++)mismatch|=a.charCodeAt(i)^b.charCodeAt(i);if(mismatch)fail(401,'连接器授权无效');
 }
+async function inboxHistory(db,now){
+ const {results}=await db.prepare("SELECT id,status,title,message,source_url,created,updated,local_id,attempt,json_extract(input,'$.collection_id') collection_id FROM relay_jobs WHERE owner='library' ORDER BY CASE WHEN status IN ('queued','running','failed') THEN 0 ELSE 1 END,updated DESC LIMIT 50").all();
+ const seen=await db.prepare("SELECT value FROM relay_meta WHERE key='seen'").first();
+ return {synced_at:new Date(now).toISOString(),collector_online:now-Number(seen?.value||0)<180000,jobs:results.map(row=>({
+  id:row.id,local_id:row.local_id,status:row.status,title:row.title,message:row.message,source_url:row.source_url,
+  created_at:new Date(row.created).toISOString(),activity_at:new Date(row.updated).toISOString(),
+  collection_id:row.collection_id,attempt:row.attempt,
+ }))};
+}
 async function route(request,env){
  const db=env.DB,url=new URL(request.url),path=url.pathname,now=Date.now();
  const origin=request.headers.get('Origin');
@@ -55,6 +64,7 @@ async function route(request,env){
  if(request.method==='GET'&&path==='/api/auth/status')return json({configured:true});
  if(path.startsWith('/connector/')){
   await connectorAuth(request,env);const input=await body(request);
+  if(request.method==='GET'&&path==='/connector/history')return json(await inboxHistory(db,now));
   if(request.method==='POST'&&path==='/connector/pair'){
    if(typeof input.code!=='string'||!/^[a-zA-Z0-9_-]{16,80}$/.test(input.code))fail(400,'连接码格式无效');
    await db.batch([db.prepare('DELETE FROM relay_pairs WHERE expires<?').bind(now),db.prepare('DELETE FROM relay_tokens WHERE expires<?').bind(now),db.prepare('INSERT INTO relay_pairs(hash,expires) VALUES(?,?)').bind(await hash(input.code),now+PAIR_TTL)]);return json({expires_at:new Date(now+PAIR_TTL).toISOString()});
@@ -76,7 +86,9 @@ async function route(request,env){
    const writes=await db.batch(statements);
    if(writes[sweepIndex].meta.changes)await db.batch([db.prepare("DELETE FROM relay_jobs WHERE status='completed' AND updated<?").bind(now-7*86400000),db.prepare('DELETE FROM relay_tokens WHERE expires<?').bind(now),db.prepare('DELETE FROM relay_attempts WHERE expires<?').bind(now)]);
    let job=null;if(input.can_claim===true){job=await db.prepare("UPDATE relay_jobs SET lease=?,lease_until=? WHERE id=(SELECT id FROM relay_jobs WHERE status IN ('queued','running') AND lease_until<? ORDER BY created LIMIT 1) RETURNING *").bind(secret(),now+120000,now).first();}
-   return json({job:job?{...publicJob(job),input:JSON.parse(job.input),lease:job.lease,local_id:job.local_id}:null});
+   const result={job:job?{...publicJob(job),input:JSON.parse(job.input),lease:job.lease,local_id:job.local_id}:null};
+   if(input.include_history===true)result.history=await inboxHistory(db,now);
+   return json(result);
   }
   fail(404,'连接器接口不存在');
  }
