@@ -42,3 +42,18 @@ test('failed capture retains its identity and increments explicit retry; an expi
   const newClaim=(await(await f.connector('sync',sync)).json()).job;assert.equal(newClaim.id,job.id);assert.equal(newClaim.attempt,1);
  }finally{f.sql.close();}
 });
+test('connector history includes pending jobs before claim and excludes submission payload and lease',async()=>{
+ const f=await inboxFixture();try{
+  const headers={Cookie:await f.pair()};
+  const job=await(await f.call('/api/captures','POST',{text:'说明 https://www.bilibili.com/video/BV123',tags:['private-tag']},headers)).json();
+  const response=await f.connector('sync',{collections:[],updates:[],can_claim:false,include_history:true});
+  assert.equal(response.status,200);
+  const {history}=await response.json();
+  assert.ok(Date.parse(history.synced_at));
+  assert.equal(history.jobs.length,1);
+  const [row]=history.jobs;
+  assert.equal(row.id,job.id);assert.equal(row.status,'queued');assert.equal(row.local_id,null);
+  assert.equal(row.input,undefined);assert.equal(row.lease,undefined);
+  assert.ok(!JSON.stringify(history).includes('private-tag'));
+ }finally{f.sql.close();}
+});
