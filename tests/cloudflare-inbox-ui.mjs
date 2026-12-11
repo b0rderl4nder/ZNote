@@ -24,7 +24,7 @@ try{
   // form. Fail an actual data request, then recover without redeeming a code.
   const reopened=await context.newPage();let releaseReads,offline=true;
   const gate=new Promise(done=>{releaseReads=done;});
-  await reopened.addInitScript(()=>{window.ZNoteAppearance={snapshot:()=>JSON.stringify({style:'minimal',mode:'dark'})};});
+  await reopened.addInitScript(()=>{window.ZNoteCapture={authorize(){}};window.ZNoteAppearance={snapshot:()=>JSON.stringify({style:'minimal',mode:'dark'})};});
   await reopened.route('**/api/**',async route=>{
     await gate;
     if(offline)return route.abort('internetdisconnected');
@@ -39,6 +39,10 @@ try{
   assert.equal(await reopened.locator('#login').isVisible(),false);
   offline=false;await click(reopened.getByRole('button',{name:'重新连接'}));
   await reopened.locator('#workspace').waitFor();
+  assert.equal(await reopened.locator('.browser-tools').isVisible(),false);
+  assert.equal(await reopened.locator('#appearance').isVisible(),false);
+  assert.equal(await page.locator('.browser-tools').isVisible(),true);
+  assert.equal(await page.locator('#appearance').isVisible(),true);
   assert.equal(await reopened.locator('#login').isVisible(),false);
   assert.equal(await reopened.locator('#status').innerText(),'');
   await reopened.screenshot({path:join(dir,(touch?'touch':'desktop')+'-authorized-recovery.png')});

@@ -195,7 +195,10 @@ public class SmokeRunner extends Instrumentation {
         if(!local.equals(prefs.getString("origin","")))throw new Exception("Failed import replaced original connection");Thread.sleep(600);touchText("确认连接");
         long deadline=System.currentTimeMillis()+20000;while(!remote.equals(prefs.getString("origin",""))&&System.currentTimeMillis()<deadline)Thread.sleep(200);
         if(!remote.equals(prefs.getString("origin",""))||!local.equals(prefs.getString("previous_origin",""))||!prefs.getString("share_collection","").isEmpty())throw new Exception("Import did not preserve old connection/reset incompatible collection");
-        until("!!document.querySelector('#workspace')&&!document.querySelector('#workspace').hidden");
+        nativeUntil(activity,"远程采集已授权");
+        if(!"null".equals(js("true")))throw new Exception("Import opened a second connection page without user action");
+        touchText("打开远程采集");
+        until("!!document.querySelector('#workspace')&&!document.querySelector('#workspace').hidden && document.querySelector('#login').hidden");
         Bundle session=getTargetContext().getContentResolver().call(android.net.Uri.parse("content://"+getTargetContext().getPackageName()+".capture-session"),"session",null,null);
         if(!session.getString("token","").matches("zn_[0-9a-f]{64}")||!remote.equals(session.getString("origin")))throw new Exception("Floating capture did not receive imported authorization");
         try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(getTargetContext().getFilesDir(),"connection-import.png"))){if(!automation().takeScreenshot().compress(android.graphics.Bitmap.CompressFormat.PNG,90,out))throw new Exception("Import screenshot failed");out.flush();}

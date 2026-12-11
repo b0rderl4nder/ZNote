@@ -2,6 +2,7 @@
 export const portalAppearanceScript=`
 (()=>{
   const root=document.documentElement,media=matchMedia('(prefers-color-scheme: dark)');
+  if(typeof window.ZNoteCapture?.authorize==='function')root.dataset.client='android';
   let state;
   function read(){
     let stored={},native={};
@@ -32,6 +33,7 @@ export const portalAppearanceScript=`
 })();
 `;
 export const portalAppearanceCss=`
+html[data-client=android] :is(.browser-tools,#appearance){display:none}
 html[data-theme=light]{color-scheme:light}
 html[data-style=minimal][data-theme=light]{color-scheme:light;background:#f2f5f9;color:#1d2b40}
 html[data-style=minimal][data-theme=light] :is(form,section>section){background:#fff;border-color:#d4dce8}
