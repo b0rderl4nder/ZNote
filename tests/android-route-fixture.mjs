@@ -7,10 +7,11 @@ import {createApp} from '../server/app.js';
 
 const dataDir=await mkdtemp(resolve('artifacts/android-route-fixture-'));
 const image=await sharp({create:{width:80,height:60,channels:3,background:'#78a7b0'}}).png().toBuffer();
-const runtime=createApp({dataDir,captureOptions:{page:async url=>({plan:{url,kind:'note',title:'Android 路线验收',content:'原知识库采集队列端到端验收',images:['https://example.com/route.png']}}),image:async()=>image}});
+const runtime=createApp({dataDir,staticDir:resolve(process.env.UI_DIST||'dist'),captureOptions:{page:async url=>({plan:{url,kind:'note',title:'Android 路线验收',content:'原知识库采集队列端到端验收',images:['https://example.com/route.png']}}),image:async()=>image}});
 const salt='1'.repeat(32);runtime.db.prepare('INSERT INTO settings VALUES(?,?)').run('password',salt+':'+scryptSync('route-test-0059',salt,64).toString('hex'));
+runtime.db.prepare('INSERT INTO settings VALUES(?,?)').run('default_collection_id','unfiled');
 runtime.db.prepare('INSERT INTO tokens VALUES(?,?,?,?,?,?,?)').run(randomUUID(),'route-test',createHash('sha256').update('zn_'+'a'.repeat(64)).digest('hex'),'write','api',new Date().toISOString(),null);
-let mode='online';const stats={localSubmissions:0,remoteSubmissions:0,remoteRequests:0,credentialLeaks:0};
+let mode='online';const stats={localSubmissions:0,remoteSubmissions:0,remoteRequests:0,credentialLeaks:0,privateLogins:0,privateThumbnails:0};
 const send=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
 const lan=http.createServer((req,res)=>{
  console.log('LAN',req.method,req.url.split('?')[0]);
@@ -33,5 +34,14 @@ const remote=http.createServer(async(req,res)=>{
  if(req.url.startsWith('/api/captures/'))return send(res,200,{status:'completed',message:'测试采集已入库'});
  return send(res,404,{error:'not found'});
 });
-lan.listen(3842,'0.0.0.0');remote.listen(3843,'0.0.0.0');console.log('Routing fixture ready '+dataDir);
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await writeFile(join(dataDir,'routing-stats.json'),JSON.stringify(stats));lan.close();remote.close();await runtime.captures.stop();await runtime.backups.stop();await runtime.imports.stop();await runtime.webhooks.stop();runtime.db.close();process.exit(0);});
+const browse=http.createServer((req,res)=>{
+ if(req.headers.authorization)stats.credentialLeaks++;
+ res.once('finish',()=>{
+  if(res.statusCode!==200)return;
+  if(req.url==='/api/auth/login'&&req.method==='POST')stats.privateLogins++;
+  if(/^\/media\/[^/]+\/thumbnail(?:\?|$)/.test(req.url))stats.privateThumbnails++;
+ });
+ runtime.app(req,res);
+});
+lan.listen(3842,'127.0.0.1');remote.listen(3843,'127.0.0.1');browse.listen(3844,'127.0.0.1');console.log('Routing fixture ready '+dataDir);
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await writeFile(join(dataDir,'routing-stats.json'),JSON.stringify(stats));lan.close();remote.close();browse.close();await runtime.captures.stop();await runtime.backups.stop();await runtime.imports.stop();await runtime.webhooks.stop();runtime.db.close();process.exit(0);});

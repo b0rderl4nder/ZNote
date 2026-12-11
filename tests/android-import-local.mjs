@@ -16,15 +16,32 @@ try{
  await writeFile(join(dir,'emulator.log'),emuLog);assert.ok(booted,'Emulator did not boot');
  await run(adb,['-s',serial,'shell','input','keyevent','82']);
  const gradle=await readFile('clients/android/app/build.gradle','utf8'),version=/versionName '([^']+)'/.exec(gradle)[1],code=Number(/versionCode (\d+)/.exec(gradle)[1]);
- const beta=Number(/-beta\.(\d+)$/.exec(version)[1]),previous=version.replace(/\d+$/,String(beta-1));
- const signed='artifacts/android-beta'+beta+'-release/ZNote-'+version+'-android.apk',oldSigned='artifacts/android-beta'+(beta-1)+'-release/ZNote-'+previous+'-android.apk';
- const signedRelease=(routes||overlay||appearance)&&await access(signed).then(()=>true,()=>false);
+ const beta=Number(/-beta\.(\d+)$/.exec(version)?.[1]),previous=version.replace(/\d+$/,String(beta-1));
+ const candidate=process.env.ZNOTE_ROUTE_UPGRADE_APK,prior=process.env.ZNOTE_ROUTE_PRIOR_APK;
+ assert.equal(Boolean(candidate),Boolean(prior),'Provide both signed APKs for an explicit upgrade check');
+ const signed=candidate||'artifacts/android-beta'+beta+'-release/ZNote-'+version+'-android.apk';
+ const oldSigned=prior||'artifacts/android-beta'+(beta-1)+'-release/ZNote-'+previous+'-android.apk';
+ const signedRelease=Boolean(candidate)||Number.isFinite(beta)&&(routes||overlay||appearance)&&await access(signed).then(()=>true,()=>false);
  if(overlay||appearance)assert.ok(signedRelease,'Overlay verification requires the current original-signed release APK');
  if(signedRelease){
+  let expectedCode=code,expectedVersion=version,priorVersion=previous;
+  if(candidate){
+   const badging=async path=>{
+    const local=relative(resolve('artifacts'),resolve(path));
+    assert.ok(local&&!local.startsWith('..')&&!isAbsolute(local),'Upgrade APK must be in artifacts');
+    const text=await run(join(sdk,'build-tools/35.0.0/aapt.exe'),['dump','badging',path]);
+    const match=text.match(/^package: name='io\.github\.borderarea01\.znote' versionCode='(\d+)' versionName='([^']+)'/m);
+    assert.ok(match,'Unexpected candidate application ID');
+    return {code:Number(match[1]),version:match[2]};
+   };
+   const old=await badging(oldSigned),next=await badging(signed);
+   assert.ok(next.code>old.code,'Candidate installation code must increase');
+   expectedCode=next.code;expectedVersion=next.version;priorVersion=old.version;
+  }
   await run(adb,['-s',serial,'install',oldSigned]);
   await run(adb,['-s',serial,'shell','appops','set','io.github.borderarea01.znote','REQUEST_INSTALL_PACKAGES','allow']);
   await run(adb,['-s',serial,'install','-r',signed]);
-  const installed=await run(adb,['-s',serial,'shell','dumpsys','package','io.github.borderarea01.znote']);assert.ok(installed.includes('versionCode='+code));const permission=await run(adb,['-s',serial,'shell','appops','get','io.github.borderarea01.znote','REQUEST_INSTALL_PACKAGES']);assert.match(permission,/allow/);await writeFile(join(dir,'release-upgrade.txt'),previous+' → '+version+' installed in place; original signing identity, versionCode '+code+' and existing installer app-op retained.');
+  const installed=await run(adb,['-s',serial,'shell','dumpsys','package','io.github.borderarea01.znote']);assert.ok(installed.includes('versionCode='+expectedCode));const permission=await run(adb,['-s',serial,'shell','appops','get','io.github.borderarea01.znote','REQUEST_INSTALL_PACKAGES']);assert.match(permission,/allow/);await writeFile(join(dir,'release-upgrade.txt'),priorVersion+' → '+expectedVersion+' installed in place; original signing identity, versionCode '+expectedCode+' and existing installer app-op retained.');
   await run(adb,['-s',serial,'uninstall','io.github.borderarea01.znote']);
  }
  await run(adb,['-s',serial,'install','clients/android/app/build/outputs/apk/debug/app-debug.apk']);
@@ -50,8 +67,10 @@ try{
  if(appearance){assert.ok(result.includes('ZNOTE_GLITCH_APPEARANCE_PASS'),result);for(const name of['connect-light','connect-dark','panel-light','panel-dark','panel-classic','small-expanded','bookmark']){const png=await run(adb,['-s',serial,'exec-out','run-as','io.github.borderarea01.znote','cat','files/glitch-'+name+'.png'],{encoding:'buffer'});await writeFile(join(dir,name+'.png'),png);}console.log('ZNOTE_GLITCH_APPEARANCE_PASS; uniform photo scale, native light/dark overlay and no-reload bridge');}
  if(routes){
  assert.ok(result.includes('ZNOTE_ANDROID_ROUTE_PASS'),result);
- const stats=await(await fetch('http://127.0.0.1:3842/test/control?mode=stats')).json();await writeFile(join(dir,'routing-stats.json'),JSON.stringify(stats,null,2));assert.equal(stats.credentialLeaks,0);assert.equal(stats.localSubmissions,1);assert.equal(stats.remoteSubmissions,1);assert.equal(stats.items,1);
- assert.ok(result.includes('ZNOTE_ANDROID_ROUTE_PASS'),result);const png=await run(adb,['-s',serial,'exec-out','run-as','io.github.borderarea01.znote','cat','files/route-smoke.png'],{encoding:'buffer'});await writeFile(join(dir,'route-smoke.png'),png);console.log('ZNOTE_ANDROID_ROUTE_PASS; evidence '+dir);
+ const stats=await(await fetch('http://127.0.0.1:3842/test/control?mode=stats')).json();await writeFile(join(dir,'routing-stats.json'),JSON.stringify(stats,null,2));assert.equal(stats.credentialLeaks,0);assert.equal(stats.localSubmissions,1);assert.equal(stats.remoteSubmissions,1);assert.equal(stats.items,1);assert.equal(stats.privateLogins,1);assert.ok(stats.privateThumbnails>0);
+ const png=await run(adb,['-s',serial,'exec-out','run-as','io.github.borderarea01.znote','cat','files/route-private-gallery.png'],{encoding:'buffer'});
+ assert.ok(png.length>1000,'Private gallery screenshot missing');
+ await writeFile(join(dir,'route-private-gallery.png'),png);console.log('ZNOTE_ANDROID_ROUTE_PASS; evidence '+dir);
  }
  if(!overlay&&!routes&&!appearance){
  if(result.includes('ZNOTE_CONNECTION_IMPORT_PASS')){const png=await run(adb,['-s',serial,'exec-out','run-as','io.github.borderarea01.znote','cat','files/connection-import.png'],{encoding:'buffer'});assert.ok(png.length>1000);await writeFile(join(dir,'connection-import.png'),png);}

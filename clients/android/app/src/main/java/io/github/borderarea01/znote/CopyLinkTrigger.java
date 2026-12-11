@@ -5,9 +5,16 @@ final class CopyLinkTrigger {
     private long last;
     static boolean label(CharSequence value){
         if(value==null||value.length()>100)return false;
-        String text=value.toString().replaceAll("\\s+","").replaceAll("[,，。.!！]+$","");
+        String text=value.toString().replaceAll("[\\s\\u200b-\\u200f\\ufeff]+","")
+                .replaceAll("[,，。.!！]+$","")
+                .replaceAll("(?i)[,，。]*(双击即可激活|双击激活|doubletaptoactivate)$","");
         return text.matches("(?i)^(复制(分享)?(的)?链接(到剪贴板)?|复制口令(和链接)?|copy(link|url)(toclipboard)?)(按钮)?$");
     }
     boolean accept(long eventTime,long now){if(eventTime<=0||now-eventTime<0||now-eventTime>2500||eventTime<=last||now-last<900)return false;last=now;return true;}
     static boolean completed(CharSequence value){if(value==null||value.length()>100)return false;return value.toString().replaceAll("\\s+","").replaceAll("[,，。.!！]+$","").matches("(?i)^(链接已复制(到剪贴板)?|已复制(分享)?链接|复制(分享)?链接成功|linkcopied|urlcopied)$");}
+    static boolean bilibiliCopyNotice(CharSequence value){
+        if(value==null||value.length()>100)return false;
+        return value.toString().replaceAll("\\s+","").replaceAll("[,，。.!！]+$","")
+                .matches("^(复制成功|已复制到剪贴板|成功复制到剪贴板|链接复制成功|已将链接复制到剪贴板)$");
+    }
 }

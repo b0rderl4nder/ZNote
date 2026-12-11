@@ -14,7 +14,7 @@ public class SmokeRunner extends Instrumentation {
     private boolean connectionImport;
     private boolean overlayDesign; private boolean biliBackground; private boolean catalogueCache;
     private boolean connectionRoutes;
-    private boolean copyPrompt;
+    private boolean copyPrompt, biliClipDelay, biliCatalogueCopy;
     private boolean glitchAppearance;
     private boolean interactiveWindows;
     private UiAutomation automation(){UiAutomation ui=getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);if(!interactiveWindows){android.accessibilityservice.AccessibilityServiceInfo info=ui.getServiceInfo();if(info!=null){info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info);}interactiveWindows=true;}return ui;}
@@ -22,7 +22,10 @@ public class SmokeRunner extends Instrumentation {
     private String nativeText(View v){String result=v instanceof TextView?((TextView)v).getText().toString()+" | ":"";if(v instanceof ViewGroup){ViewGroup group=(ViewGroup)v;for(int i=0;i<group.getChildCount();i++)result+=nativeText(group.getChildAt(i));}return result;}
     private void singleLineControls(View v){if(v instanceof TextView&&v.isClickable()&&((TextView)v).getLineCount()>1)throw new AssertionError("Floating control wraps: "+((TextView)v).getText());if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)singleLineControls(g.getChildAt(i));}}
     private void screenshot(){try{android.graphics.Bitmap shot=automation().takeScreenshot();if(shot!=null)try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(getTargetContext().getExternalFilesDir(null),"client-smoke.png"))){shot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);}}catch(Exception ignored){}}
-    @Override public void onCreate(Bundle args){super.onCreate(args);backgroundSubmit=args!=null&&"true".equals(args.getString("background_submit"));updateRoutes=args!=null&&"true".equals(args.getString("update_routes"));publicUpdates=args!=null&&"true".equals(args.getString("public_updates"));catalogueCache=args!=null&&"true".equals(args.getString("catalogue_cache"));biliBackground=args!=null&&"true".equals(args.getString("bili_background"));updateUpgrade=args!=null&&"true".equals(args.getString("update_upgrade"));connectionImport=args!=null&&"true".equals(args.getString("connection_import"));overlayDesign=args!=null&&"true".equals(args.getString("overlay_design"));connectionRoutes=args!=null&&"true".equals(args.getString("connection_routes"));copyPrompt=args!=null&&"true".equals(args.getString("copy_prompt"));glitchAppearance=args!=null&&"true".equals(args.getString("glitch_appearance"));start();}
+    @Override public void onCreate(Bundle args){super.onCreate(args);backgroundSubmit=args!=null&&"true".equals(args.getString("background_submit"));updateRoutes=args!=null&&"true".equals(args.getString("update_routes"));publicUpdates=args!=null&&"true".equals(args.getString("public_updates"));catalogueCache=args!=null&&"true".equals(args.getString("catalogue_cache"));biliBackground=args!=null&&"true".equals(args.getString("bili_background"));updateUpgrade=args!=null&&"true".equals(args.getString("update_upgrade"));connectionImport=args!=null&&"true".equals(args.getString("connection_import"));overlayDesign=args!=null&&"true".equals(args.getString("overlay_design"));connectionRoutes=args!=null&&"true".equals(args.getString("connection_routes"));copyPrompt=args!=null&&"true".equals(args.getString("copy_prompt"));glitchAppearance=args!=null&&"true".equals(args.getString("glitch_appearance"));
+        biliClipDelay=args!=null&&"true".equals(args.getString("bili_clip_delay"));
+        biliCatalogueCopy=args!=null&&"true".equals(args.getString("bili_catalogue_copy"));
+        start();}
     private View find(View v,Class<?> type){if(type.isInstance(v))return v;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){View r=find(g.getChildAt(i),type);if(r!=null)return r;}}return null;}
     private Button button(View v,String text){if(v instanceof Button&&((Button)v).getText().toString().equals(text))return(Button)v;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){Button b=button(g.getChildAt(i),text);if(b!=null)return b;}}return null;}
     private String js(String source)throws Exception{CompletableFuture<String> result=new CompletableFuture<>();runOnMainSync(()->{WebView web=(WebView)find(activity.getWindow().getDecorView(),WebView.class);if(web==null)result.complete("null");else web.evaluateJavascript(source,result::complete);});return result.get(8,TimeUnit.SECONDS);}
@@ -205,6 +208,8 @@ public class SmokeRunner extends Instrumentation {
         if(backgroundSubmit){new BackgroundSubmitSmoke(this).run();return;}
         if(catalogueCache){new CatalogueSmoke(this).run();return;}
         if(glitchAppearance){new GlitchAppearanceSmoke(this).run();return;}
+        if(biliClipDelay){new BiliClipboardDelaySmoke(this).run();return;}
+        if(biliCatalogueCopy){new CopyPromptSmoke(this).runBiliCatalogue();return;}
         if(copyPrompt){new CopyPromptSmoke(this).run();return;}
         if(connectionRoutes){new RouteSmoke(this).run();return;}
         if(biliBackground){new BiliBackgroundSmoke(this).run();return;} if(overlayDesign){new OverlaySmoke(this).run();return;}
