@@ -33,16 +33,16 @@ export const portalAppearanceScript=`
 })();
 `;
 export const portalAppearanceCss=`
-html[data-client=android] :is(.browser-tools,#appearance,.portal-header>.logo,.portal-header>div){display:none}
+html[data-client=android] .browser-tools,html[data-client=android] #appearance,html[data-client=android] .portal-header>.logo,html[data-client=android] .portal-header>div{display:none}
 html[data-client=android] main{margin:12px auto 24px}
 html[data-client=android] .portal-header{justify-content:flex-end;padding:0;margin-bottom:8px;background:none}
 html[data-client=android][data-theme=light] #online{color:#52647c}
 html[data-client=android][data-theme=dark] #online{color:#afbdd0}
 html[data-theme=light]{color-scheme:light}
 html[data-style=minimal][data-theme=light]{color-scheme:light;background:#f2f5f9;color:#1d2b40}
-html[data-style=minimal][data-theme=light] :is(form,section>section){background:#fff;border-color:#d4dce8}
-html[data-style=minimal][data-theme=light] :is(input,select,textarea){background:#f5f7fb;color:#1d2b40;border-color:#c6d1e0}
-html[data-style=minimal][data-theme=light] :is(label,header p,#online,.job p,footer){color:#52647c}
+html[data-style=minimal][data-theme=light] form,html[data-style=minimal][data-theme=light] section>section{background:#fff;border-color:#d4dce8}
+html[data-style=minimal][data-theme=light] input,html[data-style=minimal][data-theme=light] select,html[data-style=minimal][data-theme=light] textarea{background:#f5f7fb;color:#1d2b40;border-color:#c6d1e0}
+html[data-style=minimal][data-theme=light] label,html[data-style=minimal][data-theme=light] header p,html[data-style=minimal][data-theme=light] #online,html[data-style=minimal][data-theme=light] .job p,html[data-style=minimal][data-theme=light] footer{color:#52647c}
 html[data-style=minimal][data-theme=light] .secondary{color:#274f85;border-color:#c6d1e0}
 html[data-style=minimal][data-theme=light] .job{border-color:#d4dce8}
 html[data-style=minimal][data-theme=light] a{color:#245db6}
@@ -53,9 +53,9 @@ html[data-style=glitch]{background:#111b29;color:#e9f0f8}html[data-style=glitch]
 html[data-style=glitch] header{padding:24px 16px;background:linear-gradient(90deg,#10243ac7,#10243a40),url('/themes/glitch/architecture-clean-mobile.webp') center/cover;border-radius:7px}
 html[data-style=glitch] main{--signal-fill:var(--panel)}
 .logo{background:url('/themes/glitch/icon.svg?v=10') center/contain no-repeat;border:0;font-size:0}
-html[data-style=glitch] :is(form,section>section){background:var(--panel);border-color:var(--edge);border-radius:10px}
-html[data-style=glitch] :is(input,select,textarea){background:var(--field);color:var(--text);border-color:var(--edge)}html[data-style=glitch] button{background:#1859a8;border-color:#4281c8;color:#fff}
-html[data-style=glitch] :is(label,.job p,footer){color:var(--muted)}html[data-style=glitch] a{color:var(--text)}html[data-style=glitch] :is(header p,#online){color:#e3edfa}
+html[data-style=glitch] form,html[data-style=glitch] section>section{background:var(--panel);border-color:var(--edge);border-radius:10px}
+html[data-style=glitch] input,html[data-style=glitch] select,html[data-style=glitch] textarea{background:var(--field);color:var(--text);border-color:var(--edge)}html[data-style=glitch] button{background:#1859a8;border-color:#4281c8;color:#fff}
+html[data-style=glitch] label,html[data-style=glitch] .job p,html[data-style=glitch] footer{color:var(--muted)}html[data-style=glitch] a{color:var(--text)}html[data-style=glitch] header p,html[data-style=glitch] #online{color:#e3edfa}
 html[data-style=glitch][data-theme=light]{background:#edf2f7;color:#192d45}html[data-style=glitch][data-theme=light] main{--panel:#fcfdff;--field:#e6edf5;--edge:#bdccdd;--text:#192d45;--muted:#4c6179}
 html[data-style=glitch][data-theme=light] header{color:#fff}html[data-style=glitch][data-theme=light] #status{color:#945b24}
 `;
