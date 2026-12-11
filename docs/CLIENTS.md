@@ -1,6 +1,6 @@
 # 在电脑和手机上使用 ZNote
 
-ZNote 的图片、笔记和数据库保存在运行服务的电脑或 NAS 上。客户端连接同一地址，看到同一份内容；手机无需重复导入素材。各平台安装包和验证范围以 [Release 说明](https://github.com/b0rderl4nder/ZNote/releases)为准；本轮 `0.10.0` 正式发布提供 Windows x64 与 Android 安装包，macOS 暂保留此前的预发布客户端。各安装包的内置版本、来源与验收记录随 Release 一起提供。
+ZNote 的图片、笔记和数据库保存在运行服务的电脑或 NAS 上。客户端连接同一地址，看到同一份内容；手机无需重复导入素材。各平台安装包和验证范围以 [Release 说明](https://github.com/b0rderl4nder/ZNote/releases)为准；本次 [Android 0.10.3](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.3) 单独更新手机端。[Windows 0.10.0](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.0) 仍可下载，macOS 保留此前的预发布客户端。各安装包的内置版本、来源与验收记录随 Release 一起提供。
 
 Android 采集浮窗使用平滑深色面板，贴边小书签没有像素条纹装饰；连接页和图库外观可以分别跟随已选主题。网页支持简约、毛玻璃、赛博朋克、纸感、建筑故障五种风格。
 
@@ -9,6 +9,12 @@ Android 采集浮窗使用平滑深色面板，贴边小书签没有像素条纹
 GitHub 正式版必须同时满足：安装包内部版本与发布版本一致、当前提交的两平台 CI 成功、安装与运行验收完成、上传文件哈希匹配。`scripts/publish-release.mjs` 根据版本自动选择发布通道：正式版设置为 Latest，beta 标记为预发布且不抢占 Latest。禁止只重命名旧 beta 安装包冒充正式版。
 
 → [下载 Release](https://github.com/b0rderl4nder/ZNote/releases) · [报告问题](https://github.com/b0rderl4nder/ZNote/issues/new/choose) · [交流与建议](https://github.com/b0rderl4nder/ZNote/discussions)
+
+## 在安卓手机上更新
+
+打开 ZNote 连接页，点「检查更新」。已经进了图库，也可以从「更多」打开「检查应用更新」。下载完成后按系统提示覆盖安装，已有服务器和采集设置会保留。
+
+首次连接可输入电脑或 NAS 的地址，也可以导入已有的连接邀请。下次打开会显示上次使用的地址，可直接连接或点「修改地址」。浮窗会在后台更新知识库列表，B 站链接稍晚写入剪贴板也能在原浮窗填入。
 
 ## 选择入口
 

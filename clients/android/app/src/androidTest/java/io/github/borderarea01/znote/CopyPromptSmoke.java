@@ -5,15 +5,54 @@ import android.app.*;import android.content.*;import android.graphics.*;import a
 final class CopyPromptSmoke {
     private final Instrumentation test;private final UiAutomation ui;private final Context context;
     CopyPromptSmoke(Instrumentation t){test=t;context=t.getTargetContext();ui=t.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);}
-    private void shell(String s)throws Exception{try(ParcelFileDescriptor fd=ui.executeShellCommand(s);InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd)){byte[] b=new byte[2048];while(in.read(b)!=-1){}}}
+    private String shell(String s)throws Exception{try(ParcelFileDescriptor fd=ui.executeShellCommand(s);InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(fd);ByteArrayOutputStream bytes=new ByteArrayOutputStream()){byte[] b=new byte[2048];int size;while((size=in.read(b))!=-1)bytes.write(b,0,size);return bytes.toString("UTF-8");}}
     private AccessibilityNodeInfo find(AccessibilityNodeInfo n,String value){if(n==null)return null;if(value.equals(String.valueOf(n.getText()))||value.equals(String.valueOf(n.getContentDescription())))return n;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i),hit=find(c,value);if(hit!=null){if(c!=hit)c.recycle();return hit;}if(c!=null)c.recycle();}return null;}
     private AccessibilityNodeInfo node(String value,long timeout)throws Exception{long end=SystemClock.uptimeMillis()+timeout;while(SystemClock.uptimeMillis()<end){for(AccessibilityWindowInfo w:ui.getWindows()){AccessibilityNodeInfo root=w.getRoot(),hit=find(root,value);if(root!=null&&root!=hit)root.recycle();if(hit!=null)return hit;}Thread.sleep(70);}throw new Exception("Missing "+value);}
     private void tap(String value)throws Exception{AccessibilityNodeInfo n=node(value,12000);Rect r=new Rect();n.getBoundsInScreen(r);n.recycle();long time=SystemClock.uptimeMillis();for(int action:new int[]{MotionEvent.ACTION_DOWN,MotionEvent.ACTION_UP}){MotionEvent e=MotionEvent.obtain(time,SystemClock.uptimeMillis(),action,r.centerX(),r.centerY(),0);e.setSource(InputDevice.SOURCE_TOUCHSCREEN);ui.injectInputEvent(e,true);e.recycle();Thread.sleep(60);}Thread.sleep(200);}
     private void shot(String name)throws Exception{Thread.sleep(300);Bitmap b=ui.takeScreenshot();try(FileOutputStream out=context.openFileOutput("copy-"+name+".png",0)){b.compress(Bitmap.CompressFormat.PNG,100,out);}b.recycle();}
-    private void launch(String target,String args)throws Exception{if(target.startsWith(context.getPackageName()+"/")){context.startActivity(new Intent().setComponent(ComponentName.unflattenFromString(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}else shell("am start -S -W -n "+target+" "+args);Thread.sleep(300);}
+    private void launch(String target,String args)throws Exception{
+        if(target.startsWith(context.getPackageName()+"/")){
+            context.startActivity(new Intent().setComponent(ComponentName.unflattenFromString(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }else{
+            // Each synthetic source page starts in a fresh task. The mock OS
+            // suggestion belongs to a separate package and can outlive the
+            // previous assertion. Finish it before starting the next example.
+            shell("am force-stop org.example.reader");
+            shell("am force-stop "+target.substring(0,target.indexOf('/')));
+            shell("am wait-for-broadcast-idle");
+            String started=shell("am start -W -n "+target+" "+args);
+            check(started.contains("Status: ok")&&!started.contains("Error:"),"Test source page failed to start: "+started);
+            if(args.contains("--ez menuOpen true"))node("分享至",8000).recycle();
+        }
+        Thread.sleep(250);
+    }
     private void check(boolean value,String why){if(!value)throw new AssertionError(why);}
+    // External fixture owns the clipboard and accessibility click. Exercise the
+    // same entrance as copying a Bilibili link, using only the loopback catalogue.
+    void runBiliCatalogue(){Bundle report=new Bundle();try{
+        check(Build.FINGERPRINT.contains("generic")||Build.MODEL.contains("sdk"),"Emulator only");
+        String origin="http://10.0.2.2:3749";
+        context.getSharedPreferences("MainActivity",0).edit().putString("origin",origin).commit();
+        context.getSharedPreferences("CaptureAuthorization",0).edit().putString(android.net.Uri.encode(origin),"zn_"+"c".repeat(64)).commit();
+        context.getSharedPreferences("CaptureSharing",0).edit().putString("share_collection","models").commit();
+        context.getSharedPreferences("CaptureAssist",0).edit().putBoolean("copy_link_prompt",true).putBoolean("capture_bubble",true).commit();
+        android.accessibilityservice.AccessibilityServiceInfo info=ui.getServiceInfo();
+        info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info);
+        shell("settings delete secure enabled_accessibility_services");Thread.sleep(350);
+        shell("settings put secure enabled_accessibility_services io.github.borderarea01.znote/.CaptureAssistService");
+        shell("settings put secure accessibility_enabled 1");node("ZNote 贴边页签，点击展开，拖动换位置",12000).recycle();
+        launch("tv.danmaku.bili/io.github.borderarea01.capturefixture.PageActivity","--ez menuOpen true --ez copyOnly true");
+        tap("复制\n链接");node("分享作品 https://b23.tv/fixture-work，复制本条信息打开 App",12000).recycle();
+        node("模型资料",12000).recycle();AccessibilityNodeInfo save=node("保存到知识库",1000);
+        check(save.isEnabled(),"Save must be actionable after the actual external copy");save.recycle();
+        shot("bili-catalogue");tap("收起采集面板");node("分享，按钮",5000).recycle();
+        report.putString("stream","\nZNOTE_BILI_CATALOGUE_COPY_PASS\n");test.finish(Activity.RESULT_OK,report);
+    }catch(Throwable error){try{shot("bili-catalogue-failure");}catch(Exception ignored){}report.putString("stream","\nZNOTE_BILI_CATALOGUE_COPY_FAIL: "+error+"\n");test.finish(Activity.RESULT_CANCELED,report);}}
     void run(){Bundle report=new Bundle();try{
         check(Build.FINGERPRINT.contains("generic")||Build.MODEL.contains("sdk"),"Emulator only");
+        check(CopyLinkTrigger.label("复制链接，双击即可激活。"),"Accessibility copy label");
+        check(CopyLinkTrigger.bilibiliCopyNotice("复制成功！")&&!CopyLinkTrigger.completed("复制成功！"),"Generic copy notice is Bilibili-specific");
+        check(!CopyLinkTrigger.bilibiliCopyNotice("复制失败"),"Ignore copy failure");
         check(CopyLinkTrigger.label("复制\n链接")&&CopyLinkTrigger.label("Copy link"),"Copy labels");check(!CopyLinkTrigger.label("复制")&&!CopyLinkTrigger.label("复制密码"),"Ignore ordinary Copy");CopyLinkTrigger policy=new CopyLinkTrigger();check(policy.accept(10000,10050)&&!policy.accept(10000,10100)&&!policy.accept(1,15000),"Debounce and stale rejection");
         context.getSharedPreferences("MainActivity",0).edit().putString("origin","http://10.0.2.2:3747").commit();context.getSharedPreferences("CaptureAuthorization",0).edit().putString(android.net.Uri.encode("http://10.0.2.2:3747"),"zn_"+"0".repeat(64)).commit();
         android.accessibilityservice.AccessibilityServiceInfo info=ui.getServiceInfo();info.flags|=android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;ui.setServiceInfo(info);

@@ -63,6 +63,7 @@ public class CaptureAssistService extends AccessibilityService {
     private long directShareUntil;
     private final CopyLinkTrigger copyTrigger=new CopyLinkTrigger();
     private Runnable copyPrompt;
+    private String pendingCopyOwner="";
     private Runnable copyFocusRecovery;
     private java.lang.ref.WeakReference<ShareActivity> copyFocusPage;
     private final java.util.concurrent.atomic.AtomicBoolean copyInspecting=new java.util.concurrent.atomic.AtomicBoolean();
@@ -85,7 +86,17 @@ public class CaptureAssistService extends AccessibilityService {
         if(event!=null&&(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED||event.getEventType()==AccessibilityEvent.TYPE_WINDOWS_CHANGED))return;
         if(event==null||event.isPassword()||busy||ShareActivity.captureVisible||bubble==null||!prefs().getBoolean("copy_link_prompt",true))return;
         String owner=String.valueOf(event.getPackageName());if(owner.equals(getPackageName())||owner.equals("null"))return;
-        if(event.getEventType()==AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED){if(!"android.widget.Toast".contentEquals(event.getClassName()==null?"":event.getClassName()))return;for(CharSequence label:event.getText())if(CopyLinkTrigger.completed(label)){prepareCopyPrompt(owner,event.getEventTime());return;}return;}
+        if(event.getEventType()==AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED){
+            boolean toast="android.widget.Toast".contentEquals(event.getClassName()==null?"":event.getClassName());
+            if(!toast&&(!bilibili(owner)||event.getParcelableData() instanceof android.app.Notification))return;
+            for(CharSequence label:event.getText()){
+                if(CopyLinkTrigger.completed(label)||(bilibili(owner)&&CopyLinkTrigger.bilibiliCopyNotice(label))){
+                    prepareCopyPrompt(owner,event.getEventTime(),true);
+                    return;
+                }
+            }
+            return;
+        }
         if(event.getEventType()!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
         boolean copied=CopyLinkTrigger.label(event.getContentDescription());int checked=0;for(CharSequence label:event.getText()){if(++checked>8)break;copied|=CopyLinkTrigger.label(label);}
         if(copied){prepareCopyPrompt(owner,event.getEventTime());return;}
@@ -103,18 +114,22 @@ public class CaptureAssistService extends AccessibilityService {
         for(int i=0;i<node.getChildCount()&&budget[0]>0;i++){AccessibilityNodeInfo child=node.getChild(i);if(child!=null)try{if(copyControl(child,depth+1,budget))return true;}finally{child.recycle();}}
         return false;
     }
-    private void prepareCopyPrompt(String owner,long time){
+    private void prepareCopyPrompt(String owner,long time){prepareCopyPrompt(owner,time,false);}
+    private void prepareCopyPrompt(String owner,long time,boolean completionNotice){
+        // A later toast describes the same copy. Keep the timestamp of the tap.
+        if(completionNotice&&owner.equals(pendingCopyOwner))return;
         if(busy||ShareActivity.captureVisible||bubble==null||!prefs().getBoolean("copy_link_prompt",true)||!copyTrigger.accept(time,SystemClock.uptimeMillis()))return;
-        long after=System.currentTimeMillis()-(SystemClock.uptimeMillis()-time)-250;int version=generation;
+        long after=System.currentTimeMillis()-(SystemClock.uptimeMillis()-time)-(completionNotice&&bilibili(owner)?2000:250);int version=generation;
+        pendingCopyOwner=owner;
         if(copyPrompt!=null)handler.removeCallbacks(copyPrompt);
         final long deadline=SystemClock.uptimeMillis()+8000;
         copyPrompt=new Runnable(){@Override public void run(){
             if(version!=generation||bubble==null||busy||!prefs().getBoolean("copy_link_prompt",true)){copyPrompt=null;return;}
             reader.execute(()->{String focused=focusedPackage();handler.post(()->{
                 if(copyPrompt!=this||version!=generation)return;
-                if(owner.equals(focused)){copyPrompt=null;record("copy_link_prompt","user_copy_action");openPanel("",owner,after,true,false);}
+                if(owner.equals(focused)){copyPrompt=null;record("copy_link_prompt","user_copy_action");if(bilibili(owner))openClipboard(owner,after,false);else openPanel("",owner,after,true,false);}
                 else if(SystemClock.uptimeMillis()<deadline)handler.postDelayed(this,250);
-                else{copyPrompt=null;record("copy_link_deferred","source_not_focused");message("复制后被其他窗口遮挡，点书签可继续粘贴保存");}
+                else{copyPrompt=null;pendingCopyOwner="";record("copy_link_deferred","source_not_focused");message("复制后被其他窗口遮挡，点书签可继续粘贴保存");}
             });});
         }};
         handler.postDelayed(copyPrompt,450);
@@ -165,7 +180,7 @@ public class CaptureAssistService extends AccessibilityService {
     // addView registers the window before the first View attachment callback.
     // Updating here must also position that first frame, not wait for a tap.
     private void updateWindow(){if(bubble!=null)try{manager.updateViewLayout(bubble,layout);}catch(RuntimeException e){bubble=null;record("detached",e.getClass().getSimpleName());}}
-    private void cancel(){generation++;if(copyPrompt!=null)handler.removeCallbacks(copyPrompt);copyPrompt=null;stopCopyFocusRecovery(copyFocusPage==null?null:copyFocusPage.get());if(operation!=null)operation.cancel(true);operation=null;busy=false;dragging=false;stopDockAnimation();dismissNotice();if(captureTimeout!=null)handler.removeCallbacks(captureTimeout);captureTimeout=null;handler.removeCallbacks(progressTick);tickScheduled=false;if(bubble!=null){layout.flags=windowFlags();updateWindow();}}
+    private void cancel(){generation++;pendingCopyOwner="";if(copyPrompt!=null)handler.removeCallbacks(copyPrompt);copyPrompt=null;stopCopyFocusRecovery(copyFocusPage==null?null:copyFocusPage.get());if(operation!=null)operation.cancel(true);operation=null;busy=false;dragging=false;stopDockAnimation();dismissNotice();if(captureTimeout!=null)handler.removeCallbacks(captureTimeout);captureTimeout=null;handler.removeCallbacks(progressTick);tickScheduled=false;if(bubble!=null){layout.flags=windowFlags();updateWindow();}}
     private int windowFlags(){return WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;}
     private boolean working(){return busy||savingJobs>0||CaptureOutbox.activeCount()>0;}
     private int artworkState(){return working()?1:resultPending?(resultFailed?3:2):0;}
@@ -241,14 +256,13 @@ public class CaptureAssistService extends AccessibilityService {
     private void toggleLibraryMenu(){
         if(libraryScroll==null)return;
         libraryMenuExpanded=!libraryMenuExpanded;
-        if(libraryMenuExpanded&&!librariesLoaded)loadLibraries(true);
-        if(libraryMenuExpanded)buildLibraryList();
+        if(libraryMenuExpanded)loadLibraries(false);
         libraryScroll.setVisibility(libraryMenuExpanded?View.VISIBLE:View.GONE);dock();
     }
     private String selectedLibraryName(){
         String selected=sharingPrefs().getString("share_collection","");
         for(int i=0;i<libraryIds.size();i++)if(libraryIds.get(i).equals(selected))return libraryNames.get(i);
-        return selected.isEmpty()?"未分类":"已选知识库";
+        return selected.isEmpty()?"未分类":"原知识库不在列表中，请重新选择";
     }
     private void updateLibraryPicker(){
         if(libraryPicker==null)return;
@@ -270,17 +284,17 @@ public class CaptureAssistService extends AccessibilityService {
         }
         if(libraryScroll!=null){int rows=librariesLoaded?libraryIds.size()+1+(libraryError.isEmpty()?0:1):2;ViewGroup.LayoutParams lp=libraryScroll.getLayoutParams();if(lp!=null){lp.height=Math.min(dp(176),dp(rows*44+8));libraryScroll.setLayoutParams(lp);}}
     }
-    private boolean librariesRequested;
     private void cachedLibraries(CaptureCatalogue.Snapshot snapshot){
         libraryIds.clear();libraryIds.addAll(snapshot.ids);libraryNames.clear();libraryNames.addAll(snapshot.names);
-        String selected=sharingPrefs().getString("share_collection","");if(!libraryIds.contains(selected)){libraryIds.add(selected);libraryNames.add("上次选择的知识库（请刷新确认）");}
+        String selected=sharingPrefs().getString("share_collection","");if(!snapshot.cached&&!libraryIds.contains(selected)){libraryIds.add(selected);libraryNames.add("上次选择的知识库（请刷新确认）");}
         librariesLoaded=true;buildLibraryList();updateLibraryPicker();
     }
     private void loadLibraries(boolean force){
         CaptureCatalogue.Snapshot snapshot=CaptureCatalogue.read(this);cachedLibraries(snapshot);
-        if(librariesLoading||!force&&(snapshot.cached||librariesRequested))return;
-        librariesRequested=true;librariesLoading=true;libraryError="";buildLibraryList();
-        CaptureCatalogue.refresh(this,(value,error)->{if(current!=this)return;librariesLoading=false;libraryError=error;cachedLibraries(value);if(bubble!=null)dock();});
+        if(librariesLoading)return;
+        if(CaptureCatalogue.refresh(this,snapshot,force,(value,error)->{if(current!=this)return;librariesLoading=false;libraryError=error;cachedLibraries(value);if(bubble!=null)dock();})){
+            librariesLoading=true;libraryError="";buildLibraryList();
+        }
     }
     private void beginDrag(long eventTime){
         dragging=true;expanded=false;libraryMenuExpanded=false;handleReveal=1;
@@ -309,7 +323,7 @@ public class CaptureAssistService extends AccessibilityService {
     private void message(String text){lastMessage=text;busy=false;libraryMenuExpanded=false;resultFailed=!text.startsWith("已取消");resultPending=resultFailed;render();if(!expanded&&resultFailed)showResultNotice(false);}
     private static boolean kuaishou(String pkg){return pkg.equals("com.smile.gifmaker")||pkg.equals("com.kuaishou.nebula");}
     private static boolean social(String pkg){return pkg.equals("com.xingin.xhs")||pkg.equals("com.ss.android.ugc.aweme")||pkg.equals("com.ss.android.ugc.aweme.lite")||kuaishou(pkg)||bilibili(pkg);}
-    private static boolean bilibili(String pkg){return Arrays.asList("tv.danmaku.bili","com.bilibili.app.in","com.bilibili.app.blue").contains(pkg);}
+    static boolean bilibili(String pkg){return Arrays.asList("tv.danmaku.bili","com.bilibili.app.in","com.bilibili.app.blue").contains(pkg);}
     private static boolean browser(String pkg){return Arrays.asList("com.android.chrome","com.chrome.beta","com.microsoft.emmx","org.mozilla.firefox","org.mozilla.fenix","com.sec.android.app.sbrowser","com.heytap.browser","com.vivo.browser","com.UCMobile","com.android.browser","com.huawei.browser","com.mi.globalbrowser","com.brave.browser").contains(pkg);}
     private String pkg(AccessibilityNodeInfo n){return n.getPackageName()==null?"":n.getPackageName().toString();}
     private void check(int token)throws InterruptedException{if(token!=generation||Thread.currentThread().isInterrupted())throw new InterruptedException();}
@@ -401,7 +415,7 @@ public class CaptureAssistService extends AccessibilityService {
                 }
                 if(copy==null)throw new Exception("分享菜单中未识别到复制链接，请保持菜单打开后重试");
                 long copiedAfter=System.currentTimeMillis();if(!click(copy,token))throw new Exception("复制链接按钮未响应，请重试");
-                check(token);handler.post(()->{if(token==generation)openClipboard(owner,copiedAfter);});return;
+                check(token);handler.post(()->{if(token==generation){if(captureTimeout!=null)handler.removeCallbacks(captureTimeout);openClipboard(owner,copiedAfter,true);}});return;
             }
             check(token);final String result=value;handler.post(()->{if(token==generation)open(result);});
         }catch(InterruptedException ignored){}catch(Exception e){record("capture_failed",e.getClass().getSimpleName());handler.post(()->{if(token==generation)message(e.getMessage()==null?"采集未完成，请重试":e.getMessage());});}finally{reading.set(false);record("capture_finished","ms="+(SystemClock.uptimeMillis()-started));}});
@@ -430,22 +444,34 @@ public class CaptureAssistService extends AccessibilityService {
         String owner=directShareOwner,url=link(text==null?"":text);if(!hasMedia&&(url.isEmpty()||!acceptsLink(owner,url)))return false;
         clearDirectShare();record("capture_transport","direct_share_received");return true;
     }
-    private void openClipboard(String owner,long after){
-        // A focused accessibility overlay can read the fresh clipboard without
-        // starting an Activity (and therefore pausing the source video).
+    private void openClipboard(String owner,long after,boolean quick){
+        // Let the source finish preparing the link without pausing its Activity.
         final int token=generation;
-        if(bubble==null){openPanel("",owner,after,true,true);return;}
+        if(bubble==null){openPanel("",owner,after,true,quick);return;}
         layout.flags=windowFlags()&~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         bubble.setFocusableInTouchMode(true);updateWindow();bubble.requestFocus();
-        handler.postDelayed(new Runnable(){int attempts;public void run(){
-            if(token!=generation)return;
-            String value="";
-            try{ClipboardManager cb=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);ClipDescription d=cb.getPrimaryClipDescription();if(bubble!=null&&bubble.hasWindowFocus()&&d!=null&&d.getTimestamp()>=after&&!(d.getExtras()!=null&&d.getExtras().getBoolean("android.content.extra.IS_SENSITIVE",false))){ClipData data=cb.getPrimaryClip();if(data!=null&&data.getItemCount()>0)value=String.valueOf(data.getItemAt(0).coerceToText(CaptureAssistService.this));}}catch(RuntimeException ignored){}
-            String url=link(value);
-            if(!url.isEmpty()&&acceptsLink(owner,url)){layout.flags=windowFlags();updateWindow();if(queueLink(value,sharingPrefs().getString("share_collection",""),UUID.randomUUID().toString()))return;openPanel(value,owner,0,false,true);return;}
-            if(++attempts<10){handler.postDelayed(this,100);return;}
-            layout.flags=windowFlags();updateWindow();openPanel("",owner,after,true,true);
+        long started=SystemClock.uptimeMillis();
+        handler.postDelayed(new Runnable(){public void run(){
+            if(token!=generation||bubble==null)return;
+            boolean focused=bubble.hasWindowFocus();
+            String value=focused?ShareClipboard.read((ClipboardManager)getSystemService(CLIPBOARD_SERVICE),owner,after):"";
+            long elapsed=SystemClock.uptimeMillis()-started;
+            if(value.isEmpty()&&elapsed<(focused?3500:800)){handler.postDelayed(this,180);return;}
+            layout.flags=windowFlags();updateWindow();
+            if(quick){
+                if(!value.isEmpty()&&queueLink(value,sharingPrefs().getString("share_collection",""),UUID.randomUUID().toString()))return;
+                openPanel(value,owner,after,value.isEmpty(),true);
+            }else openCopyConfirmation(owner,after,value,token,SystemClock.uptimeMillis()+8000);
         }},80);
+    }
+    private void openCopyConfirmation(String owner,long after,String value,int token,long deadline){
+        if(token!=generation||bubble==null)return;
+        reader.execute(()->{String focused=focusedPackage();handler.post(()->{
+            if(token!=generation||bubble==null)return;
+            if(owner.equals(focused))openPanel(value,owner,after,value.isEmpty(),false);
+            else if(SystemClock.uptimeMillis()<deadline)handler.postDelayed(()->openCopyConfirmation(owner,after,value,token,deadline),250);
+            else{pendingCopyOwner="";record("copy_link_deferred","source_not_focused");}
+        });});
     }
     private void open(String value){if(!value.isEmpty()&&queueLink(value,sharingPrefs().getString("share_collection",""),UUID.randomUUID().toString()))return;openPanel(value,"",0,value.isEmpty(),!value.isEmpty());}
     boolean queueLink(String value,String collection,String requestId){
@@ -462,7 +488,7 @@ public class CaptureAssistService extends AccessibilityService {
     }
     private void openPanel(String value,String owner,long after,boolean clipboard,boolean quick){
         lastMessage="";cancel();resultPending=false;resultFailed=false;handleReveal=0;expanded=false;render();
-        record("panel_requested","capture_process");try{startActivity(new Intent(this,FloatingShareActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("panel_requested_at",SystemClock.elapsedRealtime()).putExtra(Intent.EXTRA_TEXT,value).putExtra("read_clipboard",clipboard).putExtra("copy_prompt",clipboard&&after>0&&!quick).putExtra("source_package",owner).putExtra("copied_after",after).putExtra("quick_save",quick).putExtra("selected_collection",sharingPrefs().getString("share_collection","")));}
+        record("panel_requested","capture_process");try{startActivity(new Intent(this,FloatingShareActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("panel_requested_at",SystemClock.elapsedRealtime()).putExtra(Intent.EXTRA_TEXT,value).putExtra("read_clipboard",clipboard).putExtra("copy_prompt",after>0&&!quick).putExtra("source_package",owner).putExtra("copied_after",after).putExtra("quick_save",quick).putExtra("selected_collection",sharingPrefs().getString("share_collection","")));}
         catch(Exception e){message("无法打开采集面板，请重试");}
     }
     void backgroundQueued(String id,String jobOrigin){lastMessage="正在后台采集…";resultPending=false;resultFailed=false;busy=false;expanded=false;record("capture_queued",id);rememberJob(id,jobOrigin);savingJobs=trackedJobs().size();render();notifyReady();scheduleTracking(0);}

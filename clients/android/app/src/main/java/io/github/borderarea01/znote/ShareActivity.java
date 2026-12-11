@@ -21,7 +21,8 @@ public class ShareActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ArrayList<Uri> files=new ArrayList<>();
-    private final ArrayList<String> collectionIds=new ArrayList<>();
+    private final ArrayList<String> collectionIds=new ArrayList<>(),collectionNames=new ArrayList<>();
+    private String unavailableCollection;
     private String sessionCookie="",sessionToken="";
     private String origin="",submissionOrigin="",routeLabel="",requestId=UUID.randomUUID().toString(),jobId="";
     private EditText text;
@@ -39,10 +40,16 @@ public class ShareActivity extends Activity {
     private boolean keyboardOpen;
     private boolean busy=false,visible=false,ready=false,completed=false,quickSave=false,autoShare=false;
     private boolean clipboardPending,clipboardFeedback;
-    private int clipboardAttempts;
+    private static final long CLIP_WAIT_MS=15_000;
+    private long clipboardDeadline;
+    private final Runnable clipboardRead=this::readClipboard;
     private long copyFocusDeadline;
     private boolean copyFocusRestored;
-    private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener=()->{if(clipboardPending&&hasWindowFocus())handler.post(this::readClipboard);};
+    private final ClipboardManager.OnPrimaryClipChangedListener clipboardListener=()->scheduleClipboardRead(0);
+    private void scheduleClipboardRead(long delay){
+        handler.removeCallbacks(clipboardRead);
+        if(clipboardPending&&hasWindowFocus()&&!isFinishing())handler.postDelayed(clipboardRead,delay);
+    }
     private void timing(String event){String detail="launch_ms="+Math.max(0,SystemClock.elapsedRealtime()-getIntent().getLongExtra("panel_requested_at",SystemClock.elapsedRealtime()));if(CaptureAssistService.current!=null)CaptureAssistService.current.record(event,detail);else android.util.Log.i("ZNoteCapture",event+" "+detail);}
     private boolean floating(){return this instanceof FloatingShareActivity;}
     private void resizePanel(){if(floating()){WindowManager.LayoutParams p=getWindow().getAttributes();p.width=Math.min(dp(316),getResources().getDisplayMetrics().widthPixels-dp(24));p.height=WindowManager.LayoutParams.WRAP_CONTENT;p.x=0;p.y=0;getWindow().setAttributes(p);}}
@@ -85,6 +92,7 @@ public class ShareActivity extends Activity {
         }catch(Exception ignored){files.clear();}
         autoShare=state==null&&CaptureAssistService.current!=null&&CaptureAssistService.current.consumeDirectShare(intent,shared,!files.isEmpty());
         quickSave=(floating()&&intent.getBooleanExtra("quick_save",false))||autoShare;clipboardPending=floating()&&intent.getBooleanExtra("read_clipboard",false)&&state==null;
+        clipboardDeadline=SystemClock.elapsedRealtime()+CLIP_WAIT_MS;
         if(quickSave&&files.isEmpty()&&!shared.trim().isEmpty()&&CaptureAssistService.current!=null&&CaptureAssistService.current.queueLink(shared,intent.getStringExtra("selected_collection")==null?preferences().getString("share_collection",""):intent.getStringExtra("selected_collection"),requestId)){finish();return;}
         LinearLayout chrome=new LinearLayout(this){@Override protected void onMeasure(int w,int h){if(floating()){int available=getResources().getDisplayMetrics().heightPixels-dp(72);if(View.MeasureSpec.getMode(h)!=View.MeasureSpec.UNSPECIFIED)available=Math.min(available,View.MeasureSpec.getSize(h));h=View.MeasureSpec.makeMeasureSpec(Math.max(1,available),View.MeasureSpec.AT_MOST);}super.onMeasure(w,h);}};
         chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackground(NativeAppearance.glitch?NativeAppearance.panel(this,0):NativeUi.shape(this,0xff161b28,0));chrome.setPadding(dp(24),dp(24),dp(24),dp(20));
@@ -120,14 +128,17 @@ public class ShareActivity extends Activity {
         }
         save=button("保存到知识库",this::submit);CaptureVisuals.action(save,"capture",true);save.setEnabled(false);LinearLayout.LayoutParams saveSpace=new LinearLayout.LayoutParams(-1,dp(48));saveSpace.setMargins(0,dp(16),0,dp(4));chrome.addView(save,saveSpace);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);
-        Button clipboard=button("读取剪贴板",()->{if(completed)nextCapture();getIntent().removeExtra("copied_after");getIntent().removeExtra("source_package");clipboardAttempts=0;clipboardPending=true;clipboardFeedback=false;status.setText("正在读取剪贴板…");readClipboard();});CaptureVisuals.action(clipboard,"paste",false);clipboard.setTextSize(11);clipboard.setPadding(dp(6),0,dp(4),0);actions.addView(clipboard,new LinearLayout.LayoutParams(0,dp(48),1));
+        Button clipboard=button("读取剪贴板",()->{if(completed)nextCapture();getIntent().removeExtra("copied_after");getIntent().removeExtra("source_package");quickSave=false;clipboardDeadline=SystemClock.elapsedRealtime()+2000;clipboardPending=true;clipboardFeedback=false;status.setText("正在读取剪贴板…");scheduleClipboardRead(0);});CaptureVisuals.action(clipboard,"paste",false);clipboard.setTextSize(11);clipboard.setPadding(dp(6),0,dp(4),0);actions.addView(clipboard,new LinearLayout.LayoutParams(0,dp(48),1));
         View divider=new View(this);divider.setBackgroundColor(0xff3b465a);actions.addView(divider,new LinearLayout.LayoutParams(dp(1),dp(20)));
         Button browse=button("前往知识库",this::openLibrary);CaptureVisuals.action(browse,"folder",false);browse.setTextSize(11);browse.setPadding(dp(6),0,dp(4),0);browse.setContentDescription("打开 ZNote 浏览知识库");actions.addView(browse,new LinearLayout.LayoutParams(0,dp(48),1));chrome.addView(actions);
         status=label(clipboardPending?"正在读取刚复制的分享链接…":floating()&&shared.trim().isEmpty()&&files.isEmpty()?"添加作品链接后即可保存":"正在连接知识库…",12);status.setTextColor(CaptureVisuals.MUTED);status.setMaxLines(3);status.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);chrome.addView(status);
 
         login=button("打开知识库 / 登录",()->startActivity(new Intent(this,MainActivity.class)));CaptureVisuals.action(login,"folder",false);chrome.addView(login);login.setVisibility(View.GONE);
         pixivLogin=button("登录 Pixiv",()->{quickSave=false;startActivityForResult(new Intent(this,PixivLoginActivity.class).putExtra("active_capture",true),61);});CaptureVisuals.action(pixivLogin,"folder",false);chrome.addView(pixivLogin);pixivLogin.setVisibility(PixivSession.work(CaptureAssistService.link(shared)).isEmpty()?View.GONE:View.VISIBLE);
-        text.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){pixivLogin.setVisibility(PixivSession.work(CaptureAssistService.link(s.toString())).isEmpty()?View.GONE:View.VISIBLE);}public void afterTextChanged(android.text.Editable e){}});
+        text.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int b,int c){}public void onTextChanged(CharSequence s,int a,int b,int c){
+            if(clipboardPending){clipboardPending=false;clipboardFeedback=true;quickSave=false;handler.removeCallbacks(clipboardRead);status.setText("已保留手动输入，确认知识库后保存");}
+            pixivLogin.setVisibility(PixivSession.work(CaptureAssistService.link(s.toString())).isEmpty()?View.GONE:View.VISIBLE);
+        }public void afterTextChanged(android.text.Editable e){}});
         if(floating())chrome.getViewTreeObserver().addOnGlobalLayoutListener(()->{
             // Legacy floating Dialog windows may resize without reporting
             // Type.ime visibility, even on API 30+. Use their visible frame too.
@@ -146,27 +157,20 @@ public class ShareActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event){if(event.getAction()==KeyEvent.ACTION_DOWN)usedCopyPanel();return super.dispatchKeyEvent(event);}
     private void copyFocusLost(){if(getIntent().getBooleanExtra("copy_prompt",false)&&CaptureAssistService.current!=null)CaptureAssistService.current.record("copy_panel_focus_lost","waiting="+waitingForCopyFocus()+" restored="+copyFocusRestored+" finishing="+isFinishing()+" pending="+clipboardPending+" remaining_ms="+Math.max(0,copyFocusDeadline-SystemClock.uptimeMillis()));if(!floating()||!waitingForCopyFocus()||isFinishing()||CaptureAssistService.current==null)return;if(copyFocusDeadline==0)copyFocusDeadline=SystemClock.uptimeMillis()+8000;CaptureAssistService.current.recoverCopyFocus(this,getIntent().getStringExtra("source_package"),copyFocusDeadline);}
     void restoreCopyFocus(){if(!waitingForCopyFocus()||isFinishing()||isDestroyed())return;copyFocusRestored=true;try{startActivity(new Intent(this,getClass()).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("restore_copy_prompt",true));}catch(RuntimeException e){timing("copy_focus_restore_blocked");}}
-    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused){timing("panel_focus");if(CaptureAssistService.current!=null)CaptureAssistService.current.stopCopyFocusRecovery(this);if(clipboardPending)handler.post(this::readClipboard);}else copyFocusLost();}
+    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused){timing("panel_focus");if(CaptureAssistService.current!=null)CaptureAssistService.current.stopCopyFocusRecovery(this);scheduleClipboardRead(0);}else{handler.removeCallbacks(clipboardRead);copyFocusLost();}}
     private void readClipboard(){
         if(!hasWindowFocus()||!clipboardPending||isFinishing())return;
-        try{
-            ClipboardManager clipboard=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            ClipDescription description=clipboard.getPrimaryClipDescription();
-            boolean copyPrompt=getIntent().getBooleanExtra("copy_prompt",false);
-            if(copyPrompt&&description!=null&&description.getExtras()!=null&&description.getExtras().getBoolean("android.content.extra.IS_SENSITIVE",false)){clipboardPending=false;status.setText("内容标记为敏感，请手动粘贴确认");return;}
-            long after=getIntent().getLongExtra("copied_after",0);
-            ClipData clip=description!=null&&description.getTimestamp()>=after?clipboard.getPrimaryClip():null;
-            CharSequence clipText=clip!=null&&clip.getItemCount()>0?clip.getItemAt(0).getText():null;
-            String value=clipText!=null?clipText.toString():clip!=null&&clip.getItemCount()>0&&clip.getItemAt(0).getUri()!=null?clip.getItemAt(0).getUri().toString():"";
-            String url=CaptureAssistService.link(value),owner=copyPrompt?"":getIntent().getStringExtra("source_package");
-            if(!url.isEmpty()&&CaptureAssistService.acceptsLink(owner,url)){
-                clipboardPending=false;clipboardFeedback=true;
-                if(quickSave&&CaptureAssistService.current!=null&&CaptureAssistService.current.queueLink(value,getIntent().getStringExtra("selected_collection")==null?preferences().getString("share_collection",""):getIntent().getStringExtra("selected_collection"),requestId)){finish();return;}
-                text.setText(value);status.setText(quickSave?"已读取，正在加入后台保存…":"已读取分享链接，确认知识库后保存");maybeQuickSave();return;
-            }
-        }catch(SecurityException ignored){}
-        if(++clipboardAttempts<20){handler.postDelayed(this::readClipboard,200);return;}
-        clipboardPending=false;clipboardFeedback=true;status.setText("未读到本次分享链接，可直接在上方输入框长按粘贴");text.requestFocus();
+        long remaining=clipboardDeadline-SystemClock.elapsedRealtime();
+        if(remaining<=0){clipboardPending=false;clipboardFeedback=true;quickSave=false;status.setText("未收到本次作品链接。可从原 App 分享给 ZNote，或点「读取剪贴板」重试");return;}
+        String owner=getIntent().getStringExtra("source_package");
+        if(getIntent().getBooleanExtra("copy_prompt",false)&&!CaptureAssistService.bilibili(owner))owner="";
+        String value=ShareClipboard.read((ClipboardManager)getSystemService(CLIPBOARD_SERVICE),owner,getIntent().getLongExtra("copied_after",0));
+        if(!value.isEmpty()){
+            clipboardPending=false;clipboardFeedback=true;
+            if(quickSave&&CaptureAssistService.current!=null&&CaptureAssistService.current.queueLink(value,getIntent().getStringExtra("selected_collection")==null?preferences().getString("share_collection",""):getIntent().getStringExtra("selected_collection"),requestId)){finish();return;}
+            text.setText(value);status.setText(quickSave?"已读取，正在加入后台保存…":"已读取分享链接，确认知识库后保存");maybeQuickSave();return;
+        }
+        scheduleClipboardRead(Math.min(500,remaining));
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(intent.getBooleanExtra("restore_copy_prompt",false))return;intent.putExtra("fresh_capture",true);setIntent(intent);handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin="";requestId=UUID.randomUUID().toString();uploaded=0;busy=false;completed=false;recreate();}
     private void nextCapture(){if(!files.isEmpty()){onNewIntent(new Intent(this,getClass()));return;}handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin="";requestId=UUID.randomUUID().toString();uploaded=0;files.clear();busy=false;completed=false;collection.setEnabled(true);text.setEnabled(true);text.setText("");if(imageMode!=null)imageMode.setEnabled(true);save.setText("保存到知识库");save.setEnabled(ready);save.setOnClickListener(v->submit());status.setText("可粘贴下一条分享链接");}
@@ -186,19 +190,34 @@ public class ShareActivity extends Activity {
     private void displayCollections(CaptureCatalogue.Snapshot snapshot){
         String selected=selectedCollection();if(selected==null)selected="";
         ArrayList<String> ids=new ArrayList<>(snapshot.ids),names=new ArrayList<>(snapshot.names);
-        if(!ids.contains(selected)){ids.add(selected);names.add("上次选择的知识库（请刷新确认）");}
-        collectionIds.clear();collectionIds.addAll(ids);ArrayAdapter<String> adapter=choices(names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);collection.setAdapter(adapter);collection.setSelection(ids.indexOf(selected));collection.setEnabled(!busy);ready=true;save.setEnabled(!busy);
+        unavailableCollection=null;
+        if(!ids.contains(selected)){ids.add(selected);names.add(snapshot.cached?"原知识库不在列表中，请重新选择":"上次选择的知识库（请刷新确认）");if(snapshot.cached)unavailableCollection=selected;}
+        if(!collectionIds.equals(ids)||!collectionNames.equals(names)){
+            collectionIds.clear();collectionIds.addAll(ids);collectionNames.clear();collectionNames.addAll(names);
+            ArrayAdapter<String> adapter=choices(names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);collection.setAdapter(adapter);collection.setSelection(ids.indexOf(selected));
+        }
+        collection.setEnabled(!busy);ready=true;save.setEnabled(!busy);
     }
     private void loadCollections(){
         CaptureCatalogue.Snapshot cached=CaptureCatalogue.read(this);displayCollections(cached);
         if(!jobId.isEmpty()){busy=true;save.setEnabled(false);worker.execute(()->{try{connectSession(null);ui(this::poll);}catch(Exception e){ui(()->status.setText(e.getMessage()));}});return;}
         if(!clipboardFeedback)status.setText(clipboardPending?"正在读取刚复制的分享链接…":cached.cached?"已载入缓存，可选库保存":"可先选择未分类，或刷新知识库列表");
-        if(!cached.cached)refreshCollections();else maybeQuickSave();
+        refreshCollections(cached,false);if(cached.cached)maybeQuickSave();
     }
     private void refreshCollections(){
-        if(collectionsRefreshing)return;collectionsRefreshing=true;refreshCollections.setEnabled(false);refreshCollections.setAlpha(.5f);
-        if(!busy)status.setText("正在刷新列表，仍可选择知识库并保存");
-        CaptureCatalogue.refresh(this,(snapshot,error)->ui(()->{collectionsRefreshing=false;refreshCollections.setAlpha(1f);refreshCollections.setEnabled(true);if(busy||completed)return;displayCollections(snapshot);if(!error.isEmpty()){status.setText(error);login.setVisibility(error.contains("登录")?View.VISIBLE:View.GONE);}else{login.setVisibility(View.GONE);status.setText("知识库列表已更新");maybeQuickSave();}}));
+        refreshCollections(CaptureCatalogue.read(this),true);
+    }
+    private void refreshCollections(CaptureCatalogue.Snapshot cached,boolean manual){
+        if(collectionsRefreshing)return;
+        if(!CaptureCatalogue.refresh(this,cached,manual,(snapshot,error)->ui(()->{
+            collectionsRefreshing=false;refreshCollections.setAlpha(1f);refreshCollections.setEnabled(true);
+            if(busy||completed)return;
+            displayCollections(snapshot);
+            if(!error.isEmpty()){status.setText(error);login.setVisibility(error.contains("登录")?View.VISIBLE:View.GONE);}
+            else{login.setVisibility(View.GONE);if(manual||!cached.cached&&!clipboardFeedback&&!clipboardPending)status.setText("知识库列表已更新");maybeQuickSave();}
+        })))return;
+        collectionsRefreshing=true;refreshCollections.setEnabled(false);refreshCollections.setAlpha(.5f);
+        if(manual&&!busy)status.setText("正在刷新列表，仍可选择知识库并保存");
     }
     private void connectSession(String target)throws Exception{
         Bundle options=new Bundle();options.putBoolean("local_only",!files.isEmpty());
@@ -212,7 +231,7 @@ public class ShareActivity extends Activity {
         if(files.size()>20){status.setText("一次最多分享 20 个媒体文件，请分批分享");return;}
         String value=text.getText().toString().trim();if(files.isEmpty()&&value.isEmpty()){status.setText("请粘贴一个作品链接");return;}
         int selected=collection.getSelectedItemPosition();if(selected<0||selected>=collectionIds.size())return;
-        final String operationRequest=requestId;String target=collectionIds.get(selected);preferences().edit().putString("share_collection",target).apply();
+        final String operationRequest=requestId;String target=collectionIds.get(selected);if(target.equals(unavailableCollection)){status.setText("所选知识库已不存在，请重新选择；链接已保留");return;}preferences().edit().putString("share_collection",target).apply();
         boolean asNote=imageMode!=null&&imageMode.getSelectedItemPosition()==1;preferences().edit().putBoolean("capture_as_note",asNote).apply();if(imageMode!=null)imageMode.setEnabled(false);
         if(floating()&&files.isEmpty()){
             try{CaptureOutbox.enqueue(this,value,target,asNote,operationRequest);busy=true;if(CaptureAssistService.current!=null)CaptureAssistService.current.pendingSubmitQueued();Toast.makeText(this,"已转到后台提交，可继续浏览",Toast.LENGTH_SHORT).show();finish();}

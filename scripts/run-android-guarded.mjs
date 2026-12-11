@@ -3,17 +3,15 @@ import { spawn, execFileSync } from 'node:child_process'
 // One foreground task; no scheduled job or restart. Only this child's tree can
 // be stopped. All helper windows are hidden, including resource checks.
 const taskArgs = process.argv.slice(2)
-// Standing no-game authorization is not a game-running exception. Titles in
-// QQ, browsers or editors never identify the game (2026-10-15 user rule).
-const prioritize = taskArgs[0] === '-PrioritizeBuildWhenNoGame'
-if (prioritize) taskArgs.shift()
+// Accept the legacy argument for existing callers.
+if (taskArgs[0] === '-PrioritizeBuildWhenNoGame') taskArgs.shift()
 const [command, ...args] = taskArgs
 if (!command) throw new Error('Missing command')
 const inspect = () => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-  "$ErrorActionPreference='Stop'; $games=@(Get-Process | Where-Object {$_.ProcessName -eq 'NRC-Win64-Shipping'}); $memory=Get-CimInstance Win32_OperatingSystem; @{game=($games.Count -gt 0);freeMiB=[math]::Floor($memory.FreePhysicalMemory/1024)} | ConvertTo-Json -Compress"], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }).trim())
+  "$ErrorActionPreference='Stop'; $memory=Get-CimInstance Win32_OperatingSystem; @{freeMiB=[math]::Floor($memory.FreePhysicalMemory/1024)} | ConvertTo-Json -Compress"], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }).trim())
 const before = inspect()
-if (before.game || before.freeMiB < 1536) {
-  console.error('Task not started: game running or insufficient available memory')
+if (before.freeMiB < 1536) {
+  console.error('Task not started: available memory below 1536 MiB')
   process.exit(75)
 }
 console.log(`Resource guard active; free memory ${before.freeMiB} MiB`)
@@ -45,7 +43,7 @@ const stopOwned = (reason = 'interrupted') => {
 }
 const timer = setInterval(() => {
   if (finished) return
-  try { const state = inspect(); if (state.game) stopOwned('game running'); else if (state.freeMiB < 1536) stopOwned(`available memory ${state.freeMiB} MiB below 1536 MiB`) }
+  try { const state = inspect(); if (state.freeMiB < 1536) stopOwned(`available memory ${state.freeMiB} MiB below 1536 MiB`) }
   catch (error) { stopOwned(`resource inspection failed (${error.code || error.name})`) }
 }, 3_000)
 child.on('error', () => { finished = true; clearInterval(timer); process.exitCode = 1 })

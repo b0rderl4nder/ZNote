@@ -3,8 +3,6 @@ package io.github.borderarea01.znote;
 import android.app.*;
 import android.content.*;
 import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
@@ -19,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    static final String BROWSE_ORIGIN = "private_browse_origin";
     private LinearLayout root;
     private WebView web;
     private String origin="";
@@ -35,26 +34,47 @@ public class MainActivity extends Activity {
     private static final int PICK=20,SAVE=21;
     private AlertDialog connectionDialog;
     private boolean connectionBusy;
-    private EditText connectionAddress;
+    private ConnectionPage connectionPage;
     private final BroadcastReceiver appearanceReceiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){NativeAppearance.apply(c,i.getStringExtra("style"),i.getStringExtra("mode"));appearanceChanged();}};
-    @Override public void onCreate(Bundle state){super.onCreate(state);NativeAppearance.load(this);NativeAppearance.window(this);NativeAppearance.register(this,appearanceReceiver);if(Build.VERSION.SDK_INT>=33){backCallback=this::handleBack;getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,backCallback);}showConnect("");if(!importIntent(getIntent()))AppUpdates.backgroundCheck(this);}
-    private void chooseAppearance(){String draft=connectionAddress==null?null:connectionAddress.getText().toString();NativeAppearance.choose(this,()->{if(web==null){showConnect("");if(draft!=null)connectionAddress.setText(draft);}else appearanceChanged();});}
-    private void appearanceChanged(){NativeAppearance.window(this);if(root==null)return;if(web==null){String draft=connectionAddress==null?null:connectionAddress.getText().toString();showConnect("");if(draft!=null)connectionAddress.setText(draft);return;}root.setBackgroundColor(NativeUi.BG);if(web!=null){View toolbar=root.getChildAt(0);toolbar.setBackgroundColor(NativeUi.BG);if(toolbar instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)toolbar;for(int i=0;i<group.getChildCount();i++)if(group.getChildAt(i) instanceof TextView)((TextView)group.getChildAt(i)).setTextColor(NativeUi.TEXT);}web.evaluateJavascript("window.dispatchEvent(new CustomEvent('znote:native-appearance',{detail:"+NativeAppearance.snapshot()+"}))",null);}}
+    @Override public void onCreate(Bundle state){super.onCreate(state);NativeAppearance.load(this);NativeAppearance.window(this);NativeAppearance.register(this,appearanceReceiver);if(Build.VERSION.SDK_INT>=33){backCallback=this::handleBack;getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,backCallback);}showConnect("");if(state!=null&&state.containsKey("editing_server"))connectionPage.restoreAddress(state.getString("editing_server",""),state.getInt("server_caret"),true);if(!importIntent(getIntent()))AppUpdates.backgroundCheck(this);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        if(web==null&&connectionPage!=null&&connectionPage.isEditingAddress()&&connectionPage.address.length()<=4096){
+            out.putString("editing_server",connectionPage.address.getText().toString());
+            out.putInt("server_caret",connectionPage.address.getSelectionEnd());
+        }
+    }
+    private void chooseAppearance(){NativeAppearance.choose(this,this::appearanceChanged);}
+    private void appearanceChanged(){
+        NativeAppearance.window(this);
+        if(root==null)return;
+        if(web==null){
+            ConnectionPage old=connectionPage;
+            showConnect("");
+            if(old!=null){
+                connectionPage.restoreAddress(old.address.getText().toString(),old.address.getSelectionEnd(),old.isEditingAddress());
+                connectionPage.status(old.notice(),old.failed());
+            }
+            return;
+        }
+        root.setBackgroundColor(NativeUi.BG);if(web!=null){View toolbar=root.getChildAt(0);toolbar.setBackgroundColor(NativeUi.BG);if(toolbar instanceof android.view.ViewGroup){android.view.ViewGroup group=(android.view.ViewGroup)toolbar;for(int i=0;i<group.getChildCount();i++)if(group.getChildAt(i) instanceof TextView)((TextView)group.getChildAt(i)).setTextColor(NativeUi.TEXT);}web.evaluateJavascript("window.dispatchEvent(new CustomEvent('znote:native-appearance',{detail:"+NativeAppearance.snapshot()+"}))",null);}}
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);importIntent(intent);}
     private boolean importIntent(Intent intent){
         if(!Intent.ACTION_VIEW.equals(intent.getAction())||intent.getData()==null)return false;
         String value=intent.getData().toString();intent.setData(null);confirmImport(value);return true;
     }
     private void importInput(){
-        EditText value=new EditText(this);value.setHint("粘贴 ZNote 连接邀请链接");value.setMaxLines(4);value.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("导入连接").setView(value).setNegativeButton("取消",null).setPositiveButton("继续",null).create();
+        AlertDialog.Builder builder=connectionDialogBuilder();
+        EditText value=new EditText(builder.getContext());value.setHint("粘贴 ZNote 连接邀请链接");value.setMaxLines(4);value.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        LinearLayout input=new LinearLayout(this);input.setPadding(dp(24),dp(8),dp(24),0);input.addView(value,new LinearLayout.LayoutParams(-1,-2));
+        AlertDialog dialog=builder.setTitle("导入连接").setView(input).setNegativeButton("取消",null).setPositiveButton("继续",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{ConnectionImport.parse(value.getText().toString());String link=value.getText().toString();value.setText("");dialog.dismiss();confirmImport(link);}catch(Exception e){value.setError(e.getMessage());}}));dialog.show();
     }
     private void confirmImport(String link){
         final ConnectionImport invitation;try{invitation=ConnectionImport.parse(link);}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();return;}
         if(connectionBusy){Toast.makeText(this,"正在连接，请稍候",Toast.LENGTH_SHORT).show();return;}
         if(connectionDialog!=null)connectionDialog.dismiss();
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("连接远程采集").setMessage(invitation.origin+"\n\n将自动配置地址并授权浮窗采集，原局域网地址会保留。请确认这是你的采集入口。").setNegativeButton("取消",null).setPositiveButton("确认连接",null).create();
+        AlertDialog dialog=connectionDialogBuilder().setTitle("连接远程采集").setMessage(invitation.origin+"\n\n将自动配置地址并授权浮窗采集，原局域网地址会保留。请确认这是你的采集入口。").setNegativeButton("取消",null).setPositiveButton("确认连接",null).create();
         connectionDialog=dialog;dialog.setOnDismissListener(d->{if(connectionDialog==dialog)connectionDialog=null;});
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             connectionBusy=true;
@@ -85,45 +105,246 @@ public class MainActivity extends Activity {
     private void insets(View view){view.setOnApplyWindowInsetsListener((v,i)->{if(Build.VERSION.SDK_INT>=30){android.graphics.Insets s=i.getInsets(WindowInsets.Type.systemBars());v.setPadding(s.left,s.top,s.right,s.bottom);}else v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});}
     @Override protected void onPause(){if(web!=null){web.onPause();web.pauseTimers();}super.onPause();}
     @Override protected void onResume(){super.onResume();if(web!=null){web.resumeTimers();web.onResume();selectAvailableRoute();}}
+    private SharedPreferences connections() {
+        return getSharedPreferences("MainActivity", MODE_PRIVATE);
+    }
+    private boolean privateBrowse(String target) {
+        return ConnectionRoutes.sameOrigin(target, connections().getString(BROWSE_ORIGIN, ""));
+    }
+    private JSONObject readConnectionStatus(String target, String path, int connectTimeout, int readTimeout) throws Exception {
+        URL url = new URL(target+path);
+        HttpURLConnection connection = (HttpURLConnection)(ConnectionRoutes.privateBrowseHttp(target)
+                ? url.openConnection(java.net.Proxy.NO_PROXY) : url.openConnection());
+        connection.setConnectTimeout(connectTimeout);
+        connection.setReadTimeout(readTimeout);
+        connection.setUseCaches(false);
+        connection.setInstanceFollowRedirects(false);
+        try {
+            if (connection.getResponseCode() != 200) throw new IOException();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] block = new byte[512];
+                int length;
+                while ((length = in.read(block)) != -1) {
+                    if (out.size()+length > 2048) throw new IOException();
+                    out.write(block, 0, length);
+                }
+            }
+            return new JSONObject(out.toString("UTF-8"));
+        } finally {
+            connection.disconnect();
+        }
+    }
+    private JSONObject checkHealth(String target, int connectTimeout, int readTimeout) throws Exception {
+        JSONObject health = readConnectionStatus(target, "/api/health", connectTimeout, readTimeout);
+        if (!"ok".equals(health.optString("status")) || health.optString("version").isEmpty()) throw new IOException();
+        return health;
+    }
+    private boolean configuredGallery(String target, int connectTimeout, int readTimeout) throws Exception {
+        return Boolean.TRUE.equals(readConnectionStatus(target, "/api/auth/status", connectTimeout, readTimeout).opt("configured"));
+    }
+    private boolean fullServerAvailable(String target) {
+        try {
+            return !"remote-capture".equals(checkHealth(target, 500, 700).optString("mode"))
+                    && (!privateBrowse(target) || configuredGallery(target, 500, 700));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+    private String browseRoute() {
+        SharedPreferences prefs = connections();
+        String relay = prefs.getString("remote_capture_origin", "");
+        String saved = prefs.getString("origin", "");
+        String fallback = prefs.getString(BROWSE_ORIGIN, "");
+        if (!fallback.isEmpty()) {
+            String lan = ConnectionRoutes.browseLan(saved, prefs.getString("lan_origin", ""), relay,
+                    prefs.getString("previous_origin", ""));
+            return ConnectionRoutes.chooseBrowse(saved, lan, relay, fallback, this::fullServerAvailable);
+        }
+        Bundle session = getContentResolver().call(Uri.parse("content://"+getPackageName()+".capture-session"), "session", null, null);
+        return session == null ? "" : session.getString("origin", "");
+    }
     private void selectAvailableRoute(){
         final WebView current=web;final String previous=origin;
-        if(current==null||getSharedPreferences("MainActivity",MODE_PRIVATE).getString("remote_capture_origin","").isEmpty())return;
+        if(current==null||fullScreen!=null||(connections().getString("remote_capture_origin","").isEmpty()
+                &&connections().getString(BROWSE_ORIGIN,"").isEmpty()))return;
         network.execute(()->{try{
-            Bundle session=getContentResolver().call(Uri.parse("content://"+getPackageName()+".capture-session"),"session",null,null);
-            String next=session==null?"":session.getString("origin","");if(next.isEmpty()||next.equals(previous))return;
+            String next=browseRoute();if(next.isEmpty()||ConnectionRoutes.sameOrigin(next,previous))return;
             runOnUiThread(()->{if(web!=current||!origin.equals(previous)||isFinishing()||isDestroyed())return;
                 // Route changes must not discard an editor, search or dialog.
                 current.evaluateJavascript("!!document.querySelector('[role=dialog],[contenteditable=true]')||Array.from(document.querySelectorAll('textarea,input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])')).some(e=>String(e.value||'').trim())",editing->{
-                    if(!"false".equals(editing)||web!=current||!origin.equals(previous))return;
-                    getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putString("origin",next).apply();current.stopLoading();current.destroy();web=null;open(next);
+                    if(!"false".equals(editing)||web!=current||!origin.equals(previous)||fullScreen!=null)return;
+                    if(connections().getString(BROWSE_ORIGIN,"").isEmpty())connections().edit().putString("origin",next).apply();
+                    current.stopLoading();current.destroy();web=null;open(next);
                 });
             });
         }catch(Exception ignored){}});
     }
-    private void showConnect(String error){
-        attempt++;if(web!=null){web.stopLoading();web.destroy();web=null;}hideVideo();
-        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(NativeUi.BG);insets(root);setContentView(root);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER_HORIZONTAL);panel.setPadding(dp(22),dp(28),dp(22),dp(24));scroll.addView(panel,new ScrollView.LayoutParams(-1,-1));
-        LinearLayout brand=new LinearLayout(this);brand.setGravity(Gravity.CENTER_VERTICAL);ImageView mark=new ImageView(this);mark.setImageResource(NativeAppearance.glitch?R.drawable.ic_glitch:R.drawable.ic_launcher);mark.setContentDescription("ZNote");LinearLayout.LayoutParams markSize=new LinearLayout.LayoutParams(dp(54),dp(54));markSize.setMargins(0,0,dp(14),0);brand.addView(mark,markSize);LinearLayout wordmark=new LinearLayout(this);wordmark.setOrientation(LinearLayout.VERTICAL);TextView logo=text("ZNote",26,NativeUi.TEXT);logo.setTypeface(null,Typeface.BOLD);TextView tagline=text("你的私人多媒体知识库",13,NativeUi.MUTED);wordmark.addView(logo);wordmark.addView(tagline);brand.addView(wordmark);panel.addView(brand,new LinearLayout.LayoutParams(-1,-2));
-        TextView heading=text("连接到你的知识库",21,NativeUi.TEXT);heading.setTypeface(null,Typeface.BOLD);LinearLayout.LayoutParams headingSpace=new LinearLayout.LayoutParams(-1,-2);headingSpace.setMargins(0,dp(30),0,dp(4));panel.addView(heading,headingSpace);TextView explanation=text("连接电脑或 NAS 上运行的 ZNote，手机采集内容会直接保存到你的服务器。",14,NativeUi.MUTED);panel.addView(explanation,new LinearLayout.LayoutParams(-1,-2));
-        LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(16),dp(16),dp(16),dp(16));card.setBackground(NativeAppearance.glitch?NativeAppearance.panel(this,10):NativeUi.shape(this,NativeUi.SURFACE,20));LinearLayout.LayoutParams cardSpace=new LinearLayout.LayoutParams(-1,-2);cardSpace.setMargins(0,dp(22),0,dp(12));panel.addView(card,cardSpace);
-        TextView addressLabel=text("服务器地址",13,NativeUi.MUTED);addressLabel.setPadding(dp(2),0,0,dp(8));card.addView(addressLabel);
-        EditText address=new EditText(this);connectionAddress=address;address.setSingleLine(true);address.setTextSize(15);address.setTextColor(NativeUi.TEXT);address.setHintTextColor(0xff758098);address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);address.setPadding(dp(14),dp(10),dp(14),dp(10));address.setBackground(NativeUi.shape(this,NativeAppearance.glitch?CaptureVisuals.FIELD:0xff171c29,13));address.setHint("http://192.168.1.10:3741");address.setText(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("origin",""));card.addView(address,new LinearLayout.LayoutParams(-1,dp(54)));
-        TextView status=text(error.isEmpty()?"手机与服务器需处于可互相访问的网络。":error,13,error.isEmpty()?NativeUi.MUTED:0xffffa995);status.setPadding(dp(2),dp(10),dp(2),dp(4));status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);card.addView(status);
-        Button connect=button("连接并打开",()->{});NativeUi.primary(connect);LinearLayout.LayoutParams connectSpace=new LinearLayout.LayoutParams(-1,dp(50));connectSpace.setMargins(0,dp(12),0,0);card.addView(connect,connectSpace);connect.setOnClickListener(v->{final String target;try{target=normalize(address.getText().toString());}catch(Exception e){status.setText(e.getMessage());return;}connect.setEnabled(false);status.setText("正在连接…");int current=++attempt;network.execute(()->{String failure=null,resolved=target;try{if(target.equals(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("origin",""))||target.equals(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("remote_capture_origin",""))){Bundle chosen=getContentResolver().call(Uri.parse("content://"+getPackageName()+".capture-session"),"session",null,null);if(chosen!=null&&!chosen.getString("origin","").isEmpty())resolved=chosen.getString("origin");}HttpURLConnection c=(HttpURLConnection)(ConnectionRoutes.local(resolved)?new URL(resolved+"/api/health").openConnection(java.net.Proxy.NO_PROXY):new URL(resolved+"/api/health").openConnection());c.setConnectTimeout(6000);c.setReadTimeout(6000);c.setInstanceFollowRedirects(false);try{if(c.getResponseCode()!=200)throw new IOException();ByteArrayOutputStream buffer=new ByteArrayOutputStream();try(InputStream in=c.getInputStream()){byte[] block=new byte[512];int n;while(buffer.size()<=2048&&(n=in.read(block))!=-1)buffer.write(block,0,n);}byte[] bytes=buffer.toByteArray();if(bytes.length>2048)throw new IOException();JSONObject data=new JSONObject(new String(bytes,StandardCharsets.UTF_8));if(!"ok".equals(data.optString("status"))||data.optString("version").isEmpty())throw new IOException();}finally{c.disconnect();}}catch(Exception e){failure="连接失败：请检查地址、Wi‑Fi、服务器运行状态和防火墙。";}String result=failure,connected=resolved;runOnUiThread(()->{if(current!=attempt||isFinishing())return;connect.setEnabled(true);if(result!=null)status.setText(result);else{android.content.SharedPreferences.Editor edit=getSharedPreferences("MainActivity",MODE_PRIVATE).edit().putString("origin",connected);if(ConnectionRoutes.local(connected))edit.putString("lan_origin",connected);edit.apply();open(connected);}});});});
-        LinearLayout secondary=new LinearLayout(this);secondary.setGravity(Gravity.CENTER);Button help=button("? 连接说明",()->new AlertDialog.Builder(this).setTitle("连接知识库").setMessage("输入电脑或 NAS 上的 ZNote 地址，访问密码在连接后填写。手机上的 localhost 不代表电脑；手机和服务器需要网络可达。客户端不包含整库离线副本。") .setPositiveButton("知道了",null).show());NativeUi.quiet(help);secondary.addView(help);Button update=button("检查更新",()->startActivity(new Intent(this,UpdateActivity.class)));NativeUi.quiet(update);secondary.addView(update);LinearLayout.LayoutParams secondarySpace=new LinearLayout.LayoutParams(-1,dp(48));secondarySpace.setMargins(0,dp(4),0,dp(8));panel.addView(secondary,secondarySpace);
-        TextView footer=text("本地优先 · 内容保存在你自己的知识库",12,0xff78839b);footer.setGravity(Gravity.CENTER);panel.addView(footer,new LinearLayout.LayoutParams(-1,-2));
-        Button appearance=button("界面与图标",this::chooseAppearance);NativeUi.quiet(appearance);panel.addView(appearance,new LinearLayout.LayoutParams(-1,dp(48)));
-        Button importConnection=button("导入连接邀请",this::importInput);NativeUi.quiet(importConnection);panel.addView(importConnection,new LinearLayout.LayoutParams(-1,dp(48)));
-        String previous=getSharedPreferences("MainActivity",MODE_PRIVATE).getString("previous_origin","");if(!previous.isEmpty()){Button restore=button("使用上次连接",()->{address.setText(previous);connect.performClick();});NativeUi.quiet(restore);panel.addView(restore,new LinearLayout.LayoutParams(-1,dp(48)));}
+    private void configurePrivateBrowse() {
+        SharedPreferences prefs = connections();
+        AlertDialog.Builder builder=connectionDialogBuilder();
+        EditText address = new EditText(builder.getContext());
+        address.setSingleLine(true);
+        address.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        address.setHint("https://你的私有地址");
+        address.setText(prefs.getString(BROWSE_ORIGIN, ""));
+        LinearLayout field = new LinearLayout(this);
+        field.setPadding(dp(24), 0, dp(24), 0);
+        field.addView(address, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = builder.setTitle("外出浏览地址")
+                .setMessage("填写同一台 ZNote 在私有网络内的地址，留空可关闭。首次打开该地址时独立登录。")
+                .setView(field).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.show();
+        Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        save.setOnClickListener(v -> {
+            if (address.getText().toString().trim().isEmpty()) {
+                prefs.edit().remove(BROWSE_ORIGIN).apply();
+                dialog.dismiss();
+                showConnect("已关闭外出浏览");
+                return;
+            }
+            String target;
+            try {
+                target = normalizeBrowseAddress(address.getText().toString());
+                if (ConnectionRoutes.sameOrigin(target,prefs.getString("remote_capture_origin",""))) {
+                    throw new IOException("远程收件箱只能采集链接，请填写知识库服务器地址");
+                }
+                if (ConnectionRoutes.sameOrigin(target,prefs.getString("lan_origin",""))
+                        || ConnectionRoutes.sameOrigin(target,prefs.getString("origin",""))) {
+                    throw new IOException("地址与当前连接相同，请填写外出时可达的私有地址");
+                }
+            } catch (Exception e) {
+                address.setError(e.getMessage());
+                return;
+            }
+            save.setEnabled(false);
+            address.setEnabled(false);
+            int current = attempt;
+            network.execute(() -> {
+                String failure = "";
+                try {
+                    if ("remote-capture".equals(checkHealth(target, 6000, 6000).optString("mode"))) {
+                        failure = "这是远程收件箱，请填写知识库服务器地址";
+                    } else if (!configuredGallery(target, 6000, 6000)) {
+                        failure = "该知识库尚未设置访问密码，请在主机上初始化后再连接";
+                    }
+                } catch (Exception e) {
+                    failure = "连接不上，请先确认手机已接入私有网络且该地址可访问";
+                }
+                String result = failure;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || attempt != current || !dialog.isShowing()) return;
+                    if (!result.isEmpty()) {
+                        save.setEnabled(true);
+                        address.setEnabled(true);
+                        address.setError(result);
+                        return;
+                    }
+                    prefs.edit().putString(BROWSE_ORIGIN,target).apply();
+                    dialog.dismiss();
+                    showConnect("外出浏览地址已保存");
+                });
+            });
+        });
+    }
+    private void showConnect(String message){
+        attempt++;
+        if(web!=null){web.stopLoading();web.destroy();web=null;}
+        hideVideo();
+        root=new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(NativeUi.BG);
+        insets(root);
+        setContentView(root);
+        SharedPreferences prefs=connections();
+        connectionPage=new ConnectionPage(this,prefs.getString("origin",prefs.getString(BROWSE_ORIGIN,"")),
+                prefs.getString("previous_origin",""),message,
+                ()->connectFromForm(connectionPage.address.getText().toString(),connectionPage),
+                this::importInput,this::configurePrivateBrowse,this::chooseAppearance,
+                ()->startActivity(new Intent(this,UpdateActivity.class)),this::connectionHelp);
+        root.addView(connectionPage,new LinearLayout.LayoutParams(-1,-1));
+    }
+    private void connectionHelp(){
+        connectionDialogBuilder().setTitle("连接知识库")
+                .setMessage("打开电脑或 NAS 上的 ZNote，将它的访问地址填入手机。使用局域网地址时，请让手机与服务器连接同一网络。\n\n如果服务器设有访问密码，会在连接后提示输入。已有连接邀请也可以直接导入。")
+                .setPositiveButton("知道了",null).show();
+    }
+    private AlertDialog.Builder connectionDialogBuilder(){
+        boolean light=NativeAppearance.glitch&&!NativeAppearance.dark;
+        return new AlertDialog.Builder(this,light?android.R.style.Theme_Material_Light_Dialog_Alert:android.R.style.Theme_Material_Dialog_Alert);
+    }
+    private void connectFromForm(String value,ConnectionPage form) {
+        SharedPreferences prefs = connections();
+        String fallback = prefs.getString(BROWSE_ORIGIN, "");
+        String target;
+        try {
+            target = privateBrowse(value.trim()) ? fallback : normalize(value);
+        } catch (Exception e) {
+            form.status(value.trim().isEmpty()?"请填写服务器地址，或导入连接邀请。":e.getMessage(),true);
+            form.address.requestFocus();
+            return;
+        }
+        String configured = prefs.getString("origin", "");
+        String relay = prefs.getString("remote_capture_origin", "");
+        boolean savedRoute = ConnectionRoutes.sameOrigin(target, configured) || ConnectionRoutes.sameOrigin(target,relay)
+                || privateBrowse(target);
+        form.busy(true);
+        ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(form.address.getWindowToken(),0);
+        int current = ++attempt;
+        network.execute(() -> {
+            String resolved = target;
+            String failure = "";
+            try {
+                if (savedRoute) {
+                    String chosen = browseRoute();
+                    if (!chosen.isEmpty()) resolved = chosen;
+                }
+                JSONObject health = checkHealth(resolved, 6000, 6000);
+                if (privateBrowse(resolved)) {
+                    if ("remote-capture".equals(health.optString("mode"))) {
+                        failure = "外出地址指向采集收件箱，请重新设置知识库地址";
+                    } else if (!configuredGallery(resolved, 6000, 6000)) {
+                        failure = "该知识库尚未设置访问密码，请在主机上初始化后再连接";
+                    }
+                }
+            } catch (Exception e) {
+                failure = "连接失败，请检查服务器、网络和私有访问地址";
+            }
+            String connected = resolved, result = failure;
+            runOnUiThread(() -> {
+                if (current!=attempt || isFinishing() || isDestroyed()) return;
+                form.busy(false);
+                if (!result.isEmpty()) {
+                    form.status(result,true);
+                    return;
+                }
+                if (!privateBrowse(connected) && (!savedRoute || fallback.isEmpty())) {
+                    SharedPreferences.Editor edit = prefs.edit().putString("origin",connected);
+                    if (ConnectionRoutes.local(connected)) edit.putString("lan_origin",connected);
+                    // A new manually entered server must not inherit the old
+                    // library's private address. The saved LAN can be restored.
+                    if (!savedRoute && !ConnectionRoutes.sameOrigin(target,prefs.getString("lan_origin",""))) edit.remove(BROWSE_ORIGIN);
+                    edit.apply();
+                }
+                open(connected);
+            });
+        });
     }
     static String normalize(String input) throws Exception {
-        String value=input.trim();URI u=new URI(value.contains("://")?value:"http://"+value);String scheme=u.getScheme(),host=u.getHost();
-        if(host==null||!("http".equals(scheme)||"https".equals(scheme))||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||!(u.getPath().isEmpty()||u.getPath().equals("/")))throw new Exception("请填写知识库根地址，不要包含密码、路径或查询参数。");
-        host=host.toLowerCase();boolean local=host.equals("localhost")||host.equals("[::1]")||(host.matches("[0-9]+(\\.[0-9]+){3}")&&host.matches("127\\..*|10\\..*|192\\.168\\..*|172\\.(1[6-9]|2[0-9]|3[01])\\..*"))||host.matches(".*\\.(local|lan|home\\.arpa)")||(!host.contains(".")&&!host.contains(":"))||host.matches("\\[?(fc|fd)[0-9a-f]{2}:.*|\\[?fe[89ab][0-9a-f]:.*");
-        if(scheme.equals("http")&&!local)throw new Exception("公网地址请使用 HTTPS；HTTP 仅用于本机和局域网。");return scheme+"://"+u.getRawAuthority();
+        return normalizeAddress(input, false);
     }
-    private boolean same(String value){try{Uri u=Uri.parse(value),base=Uri.parse(origin);return java.util.Objects.equals(u.getScheme(),base.getScheme())&&java.util.Objects.equals(u.getHost(),base.getHost())&&u.getPort()==base.getPort();}catch(Exception e){return false;}}
+    static String normalizeBrowseAddress(String input) throws Exception {
+        return normalizeAddress(input, true);
+    }
+    private static String normalizeAddress(String input, boolean allowPrivateOverlay) throws Exception {
+        String value=input.trim();URI u=new URI(value.contains("://")?value:"http://"+value);String scheme=u.getScheme(),host=u.getHost();
+        if(host==null||!("http".equals(scheme)||"https".equals(scheme))||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||u.getPort()==0||u.getPort()>65535||!(u.getPath().isEmpty()||u.getPath().equals("/")))throw new Exception("请填写知识库根地址，不要包含密码、路径或查询参数。");
+        String target=scheme+"://"+u.getRawAuthority();
+        boolean local=allowPrivateOverlay?ConnectionRoutes.privateBrowseHttp(target):ConnectionRoutes.local(target);
+        if (scheme.equals("http") && !local) throw new Exception("请使用 HTTPS 地址。HTTP 仅用于本机或私有网络。");
+        return target;
+    }
+    private boolean same(String value){return ConnectionRoutes.sameOrigin(value,origin);}
     private void external(String value){try{Uri u=Uri.parse(value);if(!java.util.Arrays.asList("http","https","mailto").contains(u.getScheme()))return;startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception e){Toast.makeText(this,"没有可打开此链接的应用",Toast.LENGTH_SHORT).show();}}
     private boolean publicLink(String value){try{Uri u=Uri.parse(value);return ("http".equalsIgnoreCase(u.getScheme())||"https".equalsIgnoreCase(u.getScheme()))&&u.getHost()!=null;}catch(Exception e){return false;}}
     private void captureLink(String value){
@@ -161,12 +382,27 @@ public class MainActivity extends Activity {
         });
     }
     private void open(String target){
-        origin=target;root.removeAllViews();root.setBackgroundColor(Color.WHITE);
+        origin=target;connectionPage=null;root.removeAllViews();root.setBackgroundColor(Color.WHITE);
         LinearLayout toolbar=new LinearLayout(this);toolbar.setBackgroundColor(NativeUi.BG);toolbar.setGravity(Gravity.CENTER_VERTICAL);toolbar.setPadding(dp(8),0,dp(8),0);root.addView(toolbar,new LinearLayout.LayoutParams(-1,dp(48)));
-        Button back=button("‹",this::handleBack);back.setContentDescription("返回上一层");back.setMinWidth(dp(40));back.setMinimumWidth(dp(40));NativeUi.quiet(back);toolbar.addView(back,new LinearLayout.LayoutParams(dp(44),-1));TextView title=text(target.equals(getSharedPreferences("MainActivity",MODE_PRIVATE).getString("remote_capture_origin",""))?"ZNote · 远程采集":ConnectionRoutes.local(target)?"ZNote · 局域网直连":"ZNote",15,NativeUi.TEXT);toolbar.addView(title,new LinearLayout.LayoutParams(0,-2,1));toolbar.addView(button("采集",()->startActivity(new Intent(this,ShareActivity.class))));Button more=button("⋯",()->{});NativeUi.quiet(more);more.setContentDescription("更多选项");toolbar.addView(more,new LinearLayout.LayoutParams(dp(44),-1));more.setOnClickListener(v->{PopupMenu menu=new PopupMenu(this,more);menu.getMenu().add("刷新知识库").setOnMenuItemClickListener(item->{if(web!=null)web.evaluateJavascript("window.ZNoteNavigation?window.dispatchEvent(new Event('znote:refresh')):location.reload()",null);return true;});menu.getMenu().add("界面与图标").setOnMenuItemClickListener(item->{chooseAppearance();return true;});menu.getMenu().add("检查应用更新").setOnMenuItemClickListener(item->{startActivity(new Intent(this,UpdateActivity.class));return true;});menu.getMenu().add("采集设置").setOnMenuItemClickListener(item->{startActivity(new Intent(this,CaptureAssistActivity.class));return true;});menu.getMenu().add("切换连接").setOnMenuItemClickListener(item->{new AlertDialog.Builder(this).setMessage("切换前请保存当前编辑。").setNegativeButton("取消",null).setPositiveButton("切换",(d,w)->showConnect("")).show();return true;});menu.show();});
+        boolean privateGallery = privateBrowse(target);
+        String routeLabel = privateGallery ? "ZNote · 私有远程浏览"
+                : ConnectionRoutes.sameOrigin(target,connections().getString("remote_capture_origin","")) ? "ZNote · 远程采集"
+                : ConnectionRoutes.local(target) ? "ZNote · 局域网直连" : "ZNote";
+        Button back=button("‹",this::handleBack);back.setContentDescription("返回上一层");back.setMinWidth(dp(40));back.setMinimumWidth(dp(40));NativeUi.quiet(back);toolbar.addView(back,new LinearLayout.LayoutParams(dp(44),-1));TextView title=text(routeLabel,15,NativeUi.TEXT);toolbar.addView(title,new LinearLayout.LayoutParams(0,-2,1));toolbar.addView(button("采集",()->startActivity(new Intent(this,ShareActivity.class))));Button more=button("⋯",()->{});NativeUi.quiet(more);more.setContentDescription("更多选项");toolbar.addView(more,new LinearLayout.LayoutParams(dp(44),-1));more.setOnClickListener(v->{PopupMenu menu=new PopupMenu(this,more);menu.getMenu().add("刷新知识库").setOnMenuItemClickListener(item->{if(web!=null)web.evaluateJavascript("window.ZNoteNavigation?window.dispatchEvent(new Event('znote:refresh')):location.reload()",null);return true;});menu.getMenu().add("界面与图标").setOnMenuItemClickListener(item->{chooseAppearance();return true;});menu.getMenu().add("检查应用更新").setOnMenuItemClickListener(item->{startActivity(new Intent(this,UpdateActivity.class));return true;});menu.getMenu().add("采集设置").setOnMenuItemClickListener(item->{startActivity(new Intent(this,CaptureAssistActivity.class));return true;});menu.getMenu().add("切换连接").setOnMenuItemClickListener(item->{new AlertDialog.Builder(this).setMessage("切换前请保存当前编辑。").setNegativeButton("取消",null).setPositiveButton("切换",(d,w)->showConnect("")).show();return true;});menu.show();});
         web=new WebView(this);root.addView(web,new LinearLayout.LayoutParams(-1,0,1));WebSettings s=web.getSettings();s.setJavaScriptEnabled(true);s.setDomStorageEnabled(true);s.setAllowFileAccess(false);s.setAllowContentAccess(true);s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);s.setMediaPlaybackRequiresUserGesture(true);s.setSupportMultipleWindows(false);s.setUseWideViewPort(true);s.setLoadWithOverviewMode(true);CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);web.addJavascriptInterface(new DraftDownload(),"ZNoteDownloads");web.addJavascriptInterface(new CaptureAuthorization(),"ZNoteCapture");web.addJavascriptInterface(new AppearanceBridge(),"ZNoteAppearance");enableNativeWebActions(web);
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){if(same(request.getUrl().toString()))return false;if(request.isForMainFrame())external(request.getUrl().toString());return true;}
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                String path=request.getUrl().getPath();
+                // The target can be restored between probing and opening.
+                // Never initialize a server through the browse-only route.
+                if(privateGallery&&!"GET".equals(request.getMethod())&&path!=null&&path.matches("(?i)^/api/auth/setup/?$")) {
+                    byte[] body="{\"error\":\"请在服务器上设置访问密码\"}".getBytes(StandardCharsets.UTF_8);
+                    return new WebResourceResponse("application/json","UTF-8",403,"Forbidden",
+                            java.util.Collections.emptyMap(),new ByteArrayInputStream(body));
+                }
+                return super.shouldInterceptRequest(view,request);
+            }
             @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){if(request.isForMainFrame())Toast.makeText(MainActivity.this,"知识库连接中断，请检查网络或重新连接",Toast.LENGTH_LONG).show();}
             @Override public void onPageFinished(WebView view,String url){CookieManager.getInstance().flush();if(!same(url))return;view.evaluateJavascript("if(!window.__znoteDownloads){window.__znoteDownloads=true;document.addEventListener('click',async e=>{const a=e.target.closest?.('a[download]');if(!a||!a.href.startsWith('blob:')||!a.download.endsWith('.md'))return;e.preventDefault();try{const b=await(await fetch(a.href)).blob();if(b.size>2000000)return;ZNoteDownloads.markdown(a.download,await b.text())}catch{}},true)}",null);}
         });
@@ -186,8 +422,9 @@ public class MainActivity extends Activity {
     }
     private class CaptureAuthorization {
         @JavascriptInterface public void authorize(){runOnUiThread(()->{
-            if(web==null||!same(web.getUrl()))return;
-            network.execute(()->{try{getContentResolver().call(Uri.parse("content://"+getPackageName()+".capture-session"),"session",origin,null);}catch(Exception ignored){}});
+            if(web==null||!same(web.getUrl())||privateBrowse(origin))return;
+            String captureOrigin=origin;
+            network.execute(()->{try{getContentResolver().call(Uri.parse("content://"+getPackageName()+".capture-session"),"session",captureOrigin,null);}catch(Exception ignored){}});
         });}
     }
     private class DraftDownload {

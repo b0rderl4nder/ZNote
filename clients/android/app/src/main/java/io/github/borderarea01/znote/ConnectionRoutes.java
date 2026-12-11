@@ -25,4 +25,53 @@ final class ConnectionRoutes {
         if(!remote.isEmpty())return remote;
         return preferred;
     }
+
+    static boolean sameOrigin(String left, String right) {
+        if (left == null || right == null) return false;
+        try {
+            URI a = new URI(left), b = new URI(right);
+            return a.getHost() != null && a.getScheme() != null
+                    && a.getHost().equalsIgnoreCase(b.getHost())
+                    && a.getScheme().equalsIgnoreCase(b.getScheme())
+                    && effectivePort(a) == effectivePort(b);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(URI address) {
+        return address.getPort() >= 0 ? address.getPort()
+                : "https".equalsIgnoreCase(address.getScheme()) ? 443 : 80;
+    }
+
+    // Private VPNs can assign RFC 6598 addresses outside the usual LAN ranges.
+    static boolean privateBrowseHttp(String origin) {
+        if (local(origin)) return true;
+        try {
+            String host = new URI(origin).getHost();
+            if (host == null || !host.matches("100\\.[0-9]+\\.[0-9]+\\.[0-9]+")) return false;
+            String[] parts = host.split("\\.");
+            int second = Integer.parseInt(parts[1]);
+            return second >= 64 && second <= 127
+                    && Integer.parseInt(parts[2]) <= 255 && Integer.parseInt(parts[3]) <= 255;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String browseLan(String preferred, String lan, String relay, String previous) {
+        if (local(lan) && !sameOrigin(lan, relay)) return lan;
+        if (local(preferred) && !sameOrigin(preferred, relay)) return preferred;
+        if (local(previous) && !sameOrigin(previous, relay)) return previous;
+        return "";
+    }
+
+    static String chooseBrowse(String preferred, String lan, String relay, String browse, Reachable fullServer) {
+        // Preserve manually configured full servers. The paired relay is
+        // deliberately last and remains a link inbox, never a gallery proxy.
+        if (!preferred.isEmpty() && !local(preferred) && !sameOrigin(preferred, relay)) return preferred;
+        if (!lan.isEmpty() && fullServer.check(lan)) return lan;
+        if (!browse.isEmpty() && !sameOrigin(browse, relay) && !sameOrigin(browse, lan) && fullServer.check(browse)) return browse;
+        return relay;
+    }
 }

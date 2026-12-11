@@ -7,10 +7,11 @@ http.createServer(async(req,res)=>{
  if(req.url==='/api/health')return send(res,200,{status:'ok',version:'catalogue-fixture'});
  if(req.headers.authorization!=='Bearer zn_'+'c'.repeat(64))return send(res,401,{error:'fixture token required'});
  if(req.url==='/api/me')return send(res,200,{scope:'write'});
- if(req.url==='/api/collections'){
+ if(url.pathname==='/api/collections'){
   lists++;if(mode==='hang')return;
   if(mode==='unavailable')return send(res,503,{error:'temporary outage'});
   if(mode==='unauthorized')return send(res,401,{error:'expired'});
+  if(mode==='recovered')return send(res,200,[{id:'models',name:'建模学习'},{id:'photo',name:'摄影资料',display_name:'📸 摄影资料'},{id:'new',name:'新建库'}]);
   return send(res,200,{collections:mode==='removed'?[{id:'photo',name:'摄影资料'}]:[{id:'photo',name:'摄影参考'},{id:'models',name:mode==='updated'?'模型资料':'建模学习'}]});
  }
  if(req.url==='/api/captures'&&req.method==='POST'){
