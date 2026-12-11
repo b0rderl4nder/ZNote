@@ -20,6 +20,36 @@ try{
   await page.locator('#appearance').click();assert.equal(await page.locator('html').getAttribute('data-style'),'glitch');assert.match(await page.locator('.logo').evaluate(n=>getComputedStyle(n).backgroundImage),/icon.svg/);await page.locator('#appearance').click();
   await page.locator('#code').fill('invalid');await click(page.getByRole('button',{name:'连接设备'}));await page.getByRole('status').filter({hasText:'连接码无效'}).waitFor();
   await page.locator('#code').fill(code);await click(page.getByRole('button',{name:'连接设备'}));await page.locator('#workspace').waitFor();await page.locator('#online').getByText('等待开发机上线',{exact:true}).waitFor();await page.locator('#library').selectOption(library.id);
+  // Reopening from a device with a valid cookie must never flash a pairing
+  // form. Fail an actual data request, then recover without redeeming a code.
+  const reopened=await context.newPage();let releaseReads,offline=true;
+  const gate=new Promise(done=>{releaseReads=done;});
+  await reopened.addInitScript(()=>{window.ZNoteCapture={authorize(){}};window.ZNoteAppearance={snapshot:()=>JSON.stringify({style:'minimal',mode:'dark'})};});
+  await reopened.route('**/api/**',async route=>{
+    await gate;
+    if(offline)return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await reopened.goto('https://inbox.example/',{waitUntil:'domcontentloaded'});
+  assert.equal(await reopened.locator('html').getAttribute('data-theme'),'dark');
+  assert.equal(await reopened.locator('#login').isVisible(),false);
+  assert.equal(await reopened.locator('#workspace').isVisible(),false);
+  releaseReads();
+  await reopened.getByRole('button',{name:'重新连接'}).waitFor();
+  assert.equal(await reopened.locator('#login').isVisible(),false);
+  offline=false;await click(reopened.getByRole('button',{name:'重新连接'}));
+  await reopened.locator('#workspace').waitFor();
+  assert.equal(await reopened.locator('.portal-header h1').isVisible(),false);
+  assert.equal(await reopened.locator('#online').isVisible(),true);
+  assert.equal(await page.locator('.portal-header h1').isVisible(),true);
+  assert.equal(await reopened.locator('.browser-tools').isVisible(),false);
+  assert.equal(await reopened.locator('#appearance').isVisible(),false);
+  assert.equal(await page.locator('.browser-tools').isVisible(),true);
+  assert.equal(await page.locator('#appearance').isVisible(),true);
+  assert.equal(await reopened.locator('#login').isVisible(),false);
+  assert.equal(await reopened.locator('#status').innerText(),'');
+  await reopened.screenshot({path:join(dir,(touch?'touch':'desktop')+'-authorized-recovery.png')});
+  await reopened.close();
   await page.locator('#text').fill('分享给你 https://example.com/work-'+(touch?'touch':'desktop'));await click(page.getByRole('button',{name:'提交采集'}));await page.locator('.job').first().getByText('链接已接收，等待开发机采集',{exact:true}).waitFor();
   const latest=cloud.sql.prepare('SELECT id FROM relay_jobs ORDER BY created DESC LIMIT 1').get().id;await collector.step();const localId=collector.snapshot().jobs.find(j=>j.id===latest).local_id;await runtime.captures.wait(localId,AbortSignal.timeout(5000));await collector.step();await click(page.getByRole('button',{name:'刷新',exact:true}));await page.locator('.job').first().filter({has:page.locator('p',{hasText:'图片组已入库'})}).waitFor();
   const rows=runtime.db.prepare("SELECT * FROM items WHERE source_url=? AND kind='image' ORDER BY group_index").all('https://example.com/work-'+(touch?'touch':'desktop'));assert.equal(rows.length,2);assert.ok(rows.every(r=>r.collection_id===library.id&&r.content.includes('正文和来源')));assert.equal(new Set(rows.map(r=>r.group_key)).size,1);

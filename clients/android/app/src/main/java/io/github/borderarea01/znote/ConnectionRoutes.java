@@ -67,11 +67,19 @@ final class ConnectionRoutes {
     }
 
     static String chooseBrowse(String preferred, String lan, String relay, String browse, Reachable fullServer) {
-        // Preserve manually configured full servers. The paired relay is
-        // deliberately last and remains a link inbox, never a gallery proxy.
-        if (!preferred.isEmpty() && !local(preferred) && !sameOrigin(preferred, relay)) return preferred;
-        if (!lan.isEmpty() && fullServer.check(lan)) return lan;
-        if (!browse.isEmpty() && !sameOrigin(browse, relay) && !sameOrigin(browse, lan) && fullServer.check(browse)) return browse;
-        return relay;
+        // The link inbox cannot render a gallery. Only verified full servers may
+        // satisfy a browse request, irrespective of the capture token or cookie.
+        java.util.List<String> tried = new java.util.ArrayList<>();
+        // A saved private browsing fallback must not take precedence over
+        // the LAN remembered by older installs when a pairing was imported.
+        String first = sameOrigin(preferred,browse) ? "" : preferred;
+        for (String candidate : new String[]{first, lan, browse}) {
+            if (candidate.isEmpty() || sameOrigin(candidate, relay)) continue;
+            boolean duplicate = false;
+            for (String earlier : tried) if (sameOrigin(candidate, earlier)) duplicate = true;
+            if (!duplicate && fullServer.check(candidate)) return candidate;
+            tried.add(candidate);
+        }
+        return "";
     }
 }

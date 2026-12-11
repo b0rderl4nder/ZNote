@@ -65,7 +65,7 @@ GitHub 提供「ZNote · 网页采集」通用扩展，支持 Pixiv 单作品图
 | 设备 | 使用方式 |
 | --- | --- |
 | Windows / macOS | [下载客户端](https://github.com/b0rderl4nder/ZNote/releases)，使用内置本机服务或连接已有服务 |
-| Android 10+ | [下载 Android 安装包](https://github.com/b0rderl4nder/ZNote/releases/download/v0.10.3/ZNote-0.10.3-android.apk)。已安装可在连接页点「检查更新」覆盖升级 |
+| Android 10+ | [下载 Android 安装包](https://github.com/b0rderl4nder/ZNote/releases/download/v0.10.4/ZNote-0.10.4-android.apk)。已安装可在连接页点「检查更新」覆盖升级 |
 | iPhone / iPad | Safari 打开知识库，可添加到主屏幕；当前没有原生 IPA |
 | 电脑、平板与其他设备 | 使用浏览器访问自己的 ZNote 服务 |
 

@@ -61,8 +61,8 @@ public class ShareActivity extends Activity {
     private Button button(String value,Runnable click){return NativeUi.button(this,value,click);}
     private ArrayAdapter<String> choices(List<String> values){
         return new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,values){
-            @Override public View getView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getView(p,v,parent);t.setTextColor(CaptureVisuals.INK);t.setTextSize(13);t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);t.setPadding(0,0,dp(6),0);return t;}
-            @Override public View getDropDownView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,v,parent);t.setTextColor(CaptureVisuals.INK);t.setTextSize(14);t.setPadding(dp(16),dp(12),dp(16),dp(12));t.setMinHeight(dp(48));t.setBackgroundColor(CaptureVisuals.FIELD);return t;}
+            @Override public View getView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getView(p,v,parent);t.setTextColor(choiceInk);t.setTextSize(13);t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);t.setPadding(0,0,dp(6),0);return t;}
+            @Override public View getDropDownView(int p,View v,ViewGroup parent){TextView t=(TextView)super.getDropDownView(p,v,parent);t.setTextColor(choiceInk);t.setTextSize(14);t.setPadding(dp(16),dp(12),dp(16),dp(12));t.setMinHeight(dp(48));t.setBackgroundColor(choiceField);return t;}
         };
     }
     private View picker(LinearLayout root,String title,Spinner spinner){
@@ -81,9 +81,33 @@ public class ShareActivity extends Activity {
         text.setMinLines(open?1:2);text.setMaxLines(open?2:4);
         if(status!=null){status.setMaxLines(open?2:3);status.setEllipsize(open?android.text.TextUtils.TruncateAt.END:null);}
     }
+    private int choiceInk,choiceField,dialogTheme;
+    private String pairedCapture(){
+        if(!new ComponentName(this,MainActivity.class).equals(getCallingActivity()))return "";
+        String paired=getIntent().getStringExtra("paired_capture");
+        return paired==null?"":paired;
+    }
     @Override public void onCreate(Bundle state){
-        if(getIntent().getBooleanExtra("fresh_capture",false)){state=null;getIntent().removeExtra("fresh_capture");}super.onCreate(state);NativeAppearance.loadCapture(this);NativeAppearance.window(this);timing("panel_create");
+        if(getIntent().getBooleanExtra("fresh_capture",false)){state=null;getIntent().removeExtra("fresh_capture");}
+        super.onCreate(state);
+        String paired=pairedCapture();
+        if(paired.isEmpty())NativeAppearance.loadCapture(this);else NativeAppearance.load(this);
+        try{
+            NativeAppearance.window(this);
+            choiceInk=CaptureVisuals.INK;choiceField=CaptureVisuals.FIELD;
+            dialogTheme=android.graphics.Color.luminance(NativeUi.BG)<.5
+                    ? android.R.style.Theme_Material_Dialog_Alert:android.R.style.Theme_Material_Light_Dialog_Alert;
+            createForm(state,paired);
+        }finally{
+            // Floating controls in :capture keep their palette. This activity's
+            // views already own their colors; spinner rows use the snapshot above.
+            if(!paired.isEmpty())NativeAppearance.capturePalette();
+        }
+    }
+    private void createForm(Bundle state,String paired){
+        timing("panel_create");
         if(state!=null){requestId=state.getString("requestId",requestId);jobId=state.getString("jobId","");submissionOrigin=state.getString("submissionOrigin","");uploaded=state.getInt("uploaded",0);}
+        else submissionOrigin=paired;
         Intent intent=getIntent();String shared=sharedText(intent);
         copyFocusDeadline=SystemClock.uptimeMillis()+8000;
         try{
@@ -95,7 +119,7 @@ public class ShareActivity extends Activity {
         clipboardDeadline=SystemClock.elapsedRealtime()+CLIP_WAIT_MS;
         if(quickSave&&files.isEmpty()&&!shared.trim().isEmpty()&&CaptureAssistService.current!=null&&CaptureAssistService.current.queueLink(shared,intent.getStringExtra("selected_collection")==null?preferences().getString("share_collection",""):intent.getStringExtra("selected_collection"),requestId)){finish();return;}
         LinearLayout chrome=new LinearLayout(this){@Override protected void onMeasure(int w,int h){if(floating()){int available=getResources().getDisplayMetrics().heightPixels-dp(72);if(View.MeasureSpec.getMode(h)!=View.MeasureSpec.UNSPECIFIED)available=Math.min(available,View.MeasureSpec.getSize(h));h=View.MeasureSpec.makeMeasureSpec(Math.max(1,available),View.MeasureSpec.AT_MOST);}super.onMeasure(w,h);}};
-        chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackground(NativeAppearance.glitch?NativeAppearance.panel(this,0):NativeUi.shape(this,0xff161b28,0));chrome.setPadding(dp(24),dp(24),dp(24),dp(20));
+        chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackground(!paired.isEmpty()?NativeUi.shape(this,NativeUi.BG,0):NativeAppearance.glitch?NativeAppearance.panel(this,0):NativeUi.shape(this,0xff161b28,0));chrome.setPadding(dp(24),dp(24),dp(24),dp(20));
         chrome.setOnApplyWindowInsetsListener((v,i)->{if(Build.VERSION.SDK_INT>=30&&!floating()){android.graphics.Insets s=i.getInsets(WindowInsets.Type.systemBars());v.setPadding(dp(24)+s.left,dp(24)+s.top,dp(24)+s.right,dp(20)+s.bottom);}return i;});
         // Only the form scrolls. Window resizing for the IME must keep the
         // header and footer outside that scroll area, with save always visible.
@@ -113,10 +137,10 @@ public class ShareActivity extends Activity {
         if(floating())panelTitle.setOnTouchListener(new View.OnTouchListener(){float x,y;int ox,oy;public boolean onTouch(View v,android.view.MotionEvent e){WindowManager.LayoutParams p=getWindow().getAttributes();if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX();y=e.getRawY();ox=p.x;oy=p.y;return true;}if(e.getActionMasked()==MotionEvent.ACTION_MOVE){int maxX=Math.max(0,(getResources().getDisplayMetrics().widthPixels-getWindow().getDecorView().getWidth())/2-dp(12)),maxY=Math.max(0,(getResources().getDisplayMetrics().heightPixels-getWindow().getDecorView().getHeight())/2-dp(24));p.x=Math.max(-maxX,Math.min(maxX,ox+(int)(e.getRawX()-x)));p.y=Math.max(-maxY,Math.min(maxY,oy+(int)(e.getRawY()-y)));getWindow().setAttributes(p);return true;}return true;}});
         LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams headingSpace=new LinearLayout.LayoutParams(-1,-2);headingSpace.setMargins(0,dp(8),0,dp(4));
         heading.addView(label(files.isEmpty()?"作品链接":"已接收 "+files.size()+" 个媒体文件",12),new LinearLayout.LayoutParams(0,-2,1));
-        Button help=button("",()->new AlertDialog.Builder(this).setTitle("手机采集").setMessage("在任意 App 可用系统分享菜单，把链接、图片或视频直接发给 ZNote；悬浮入口也会尝试读取当前作品的分享链接。服务器负责下载正文、图片或视频。B 站图文动态（b23.tv 或 /opus/ 链接）会保存标题、正文、话题和配图。\n\n局域网保存需要手机能连接服务器。外出时可将链接发给微信 ClawBot，并在微信收件设置开启链接采集。平台要求登录或验证时，任务会保留失败原因。") .setPositiveButton("知道了",null).show());CaptureVisuals.action(help,"help",false);help.setPadding(dp(14),0,dp(14),0);help.setContentDescription("手机采集说明");heading.addView(help,new LinearLayout.LayoutParams(dp(44),dp(44)));root.addView(heading,headingSpace);linkHeading=heading;
+        Button help=button("",()->new AlertDialog.Builder(this,dialogTheme).setTitle("手机采集").setMessage("在任意 App 可用系统分享菜单，把链接、图片或视频直接发给 ZNote；悬浮入口也会尝试读取当前作品的分享链接。服务器负责下载正文、图片或视频。B 站图文动态（b23.tv 或 /opus/ 链接）会保存标题、正文、话题和配图。\n\n局域网保存需要手机能连接服务器。外出时可将链接发给微信 ClawBot，并在微信收件设置开启链接采集。平台要求登录或验证时，任务会保留失败原因。") .setPositiveButton("知道了",null).show());CaptureVisuals.action(help,"help",false);help.setPadding(dp(14),0,dp(14),0);help.setContentDescription("手机采集说明");heading.addView(help,new LinearLayout.LayoutParams(dp(44),dp(44)));root.addView(heading,headingSpace);linkHeading=heading;
         if(!floating()&&shared.trim().isEmpty()&&files.isEmpty()&&!quickSave){
             LinearLayout empty=new LinearLayout(this);empty.setGravity(Gravity.CENTER_VERTICAL);empty.setPadding(dp(12),dp(10),dp(12),dp(10));empty.setBackground(NativeUi.shape(this,CaptureVisuals.FIELD,16));
-            TextView icon=label("↗",20);icon.setGravity(Gravity.CENTER);icon.setTextColor(0xffaebcff);icon.setBackground(NativeUi.shape(this,CaptureVisuals.SURFACE,13));LinearLayout.LayoutParams iconParams=new LinearLayout.LayoutParams(dp(40),dp(40));iconParams.setMargins(0,0,dp(12),0);empty.addView(icon,iconParams);
+            TextView icon=label("↗",20);icon.setGravity(Gravity.CENTER);icon.setTextColor(paired.isEmpty()?0xffaebcff:NativeUi.ACCENT);icon.setBackground(NativeUi.shape(this,CaptureVisuals.SURFACE,13));LinearLayout.LayoutParams iconParams=new LinearLayout.LayoutParams(dp(40),dp(40));iconParams.setMargins(0,0,dp(12),0);empty.addView(icon,iconParams);
             LinearLayout copy=new LinearLayout(this);copy.setOrientation(LinearLayout.VERTICAL);TextView title=label("链接还没带进来",14);title.setTypeface(null,android.graphics.Typeface.BOLD);TextView hint=label("也可从任意 App 的分享菜单直接发送",12);hint.setTextColor(CaptureVisuals.MUTED);copy.addView(title);copy.addView(hint);empty.addView(copy,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams emptyParams=new LinearLayout.LayoutParams(-1,-2);emptyParams.setMargins(0,dp(6),0,dp(8));root.addView(empty,emptyParams);emptyState=empty;
         }
         text=new EditText(this);text.setTextSize(14);text.setTextColor(CaptureVisuals.INK);text.setHintTextColor(CaptureVisuals.MUTED);text.setHint(files.isEmpty()?"作品链接或分享文案":"备注（可选）");text.setMinLines(floating()?2:3);text.setMaxLines(floating()?4:7);text.setGravity(Gravity.TOP|Gravity.START);text.setPadding(dp(12),dp(12),dp(12),dp(12));text.setBackgroundTintList(null);text.setBackground(NativeUi.shape(this,CaptureVisuals.FIELD,10));text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});text.setContentDescription("作品链接或分享文案");text.setTextIsSelectable(true);text.setLongClickable(true);text.setText(shared);root.addView(text);
@@ -129,7 +153,7 @@ public class ShareActivity extends Activity {
         save=button("保存到知识库",this::submit);CaptureVisuals.action(save,"capture",true);save.setEnabled(false);LinearLayout.LayoutParams saveSpace=new LinearLayout.LayoutParams(-1,dp(48));saveSpace.setMargins(0,dp(16),0,dp(4));chrome.addView(save,saveSpace);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);
         Button clipboard=button("读取剪贴板",()->{if(completed)nextCapture();getIntent().removeExtra("copied_after");getIntent().removeExtra("source_package");quickSave=false;clipboardDeadline=SystemClock.elapsedRealtime()+2000;clipboardPending=true;clipboardFeedback=false;status.setText("正在读取剪贴板…");scheduleClipboardRead(0);});CaptureVisuals.action(clipboard,"paste",false);clipboard.setTextSize(11);clipboard.setPadding(dp(6),0,dp(4),0);actions.addView(clipboard,new LinearLayout.LayoutParams(0,dp(48),1));
-        View divider=new View(this);divider.setBackgroundColor(0xff3b465a);actions.addView(divider,new LinearLayout.LayoutParams(dp(1),dp(20)));
+        View divider=new View(this);divider.setBackgroundColor(paired.isEmpty()?0xff3b465a:CaptureVisuals.BORDER);actions.addView(divider,new LinearLayout.LayoutParams(dp(1),dp(20)));
         Button browse=button("前往知识库",this::openLibrary);CaptureVisuals.action(browse,"folder",false);browse.setTextSize(11);browse.setPadding(dp(6),0,dp(4),0);browse.setContentDescription("打开 ZNote 浏览知识库");actions.addView(browse,new LinearLayout.LayoutParams(0,dp(48),1));chrome.addView(actions);
         status=label(clipboardPending?"正在读取刚复制的分享链接…":floating()&&shared.trim().isEmpty()&&files.isEmpty()?"添加作品链接后即可保存":"正在连接知识库…",12);status.setTextColor(CaptureVisuals.MUTED);status.setMaxLines(3);status.setMovementMethod(android.text.method.ScrollingMovementMethod.getInstance());status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);chrome.addView(status);
 
@@ -173,7 +197,7 @@ public class ShareActivity extends Activity {
         scheduleClipboardRead(Math.min(500,remaining));
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(intent.getBooleanExtra("restore_copy_prompt",false))return;intent.putExtra("fresh_capture",true);setIntent(intent);handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin="";requestId=UUID.randomUUID().toString();uploaded=0;busy=false;completed=false;recreate();}
-    private void nextCapture(){if(!files.isEmpty()){onNewIntent(new Intent(this,getClass()));return;}handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin="";requestId=UUID.randomUUID().toString();uploaded=0;files.clear();busy=false;completed=false;collection.setEnabled(true);text.setEnabled(true);text.setText("");if(imageMode!=null)imageMode.setEnabled(true);save.setText("保存到知识库");save.setEnabled(ready);save.setOnClickListener(v->submit());status.setText("可粘贴下一条分享链接");}
+    private void nextCapture(){if(!files.isEmpty()){onNewIntent(new Intent(this,getClass()));return;}handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin=pairedCapture();requestId=UUID.randomUUID().toString();uploaded=0;files.clear();busy=false;completed=false;collection.setEnabled(true);text.setEnabled(true);text.setText("");if(imageMode!=null)imageMode.setEnabled(true);save.setText("保存到知识库");save.setEnabled(ready);save.setOnClickListener(v->submit());status.setText("可粘贴下一条分享链接");}
     private String sharedText(Intent intent){
         LinkedHashSet<String> parts=new LinkedHashSet<>();for(String key:new String[]{Intent.EXTRA_TEXT,Intent.EXTRA_SUBJECT,Intent.EXTRA_TITLE}){CharSequence value=intent.getCharSequenceExtra(key);if(value!=null&&!value.toString().trim().isEmpty())parts.add(value.toString().trim());}
         ClipData clip=intent.getClipData();if(clip!=null)for(int i=0;i<clip.getItemCount();i++){CharSequence value=clip.getItemAt(i).getText();if(value!=null&&!value.toString().trim().isEmpty())parts.add(value.toString().trim());Uri uri=clip.getItemAt(i).getUri();if(uri!=null)addFile(uri);}
