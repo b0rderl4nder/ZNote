@@ -84,6 +84,11 @@ public class ShareActivity extends Activity {
     @Override public void onCreate(Bundle state){
         if(getIntent().getBooleanExtra("fresh_capture",false)){state=null;getIntent().removeExtra("fresh_capture");}super.onCreate(state);NativeAppearance.loadCapture(this);NativeAppearance.window(this);timing("panel_create");
         if(state!=null){requestId=state.getString("requestId",requestId);jobId=state.getString("jobId","");submissionOrigin=state.getString("submissionOrigin","");uploaded=state.getInt("uploaded",0);}
+        if(state==null && new ComponentName(this,MainActivity.class).equals(getCallingActivity())){
+            // Only our own connection page can select the paired route for this form.
+            String selected=getIntent().getStringExtra("paired_capture");
+            if(selected!=null)submissionOrigin=selected;
+        }
         Intent intent=getIntent();String shared=sharedText(intent);
         copyFocusDeadline=SystemClock.uptimeMillis()+8000;
         try{

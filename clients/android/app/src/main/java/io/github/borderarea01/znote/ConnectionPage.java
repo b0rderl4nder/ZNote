@@ -17,6 +17,7 @@ import android.widget.*;
 final class ConnectionPage extends ScrollView {
     final EditText address;
     private final Button connect, invite;
+    private Button remote;
     private final String savedAddress;
     private final Button changeAddress;
     private final TextView addressTitle, savedSummary;
@@ -25,7 +26,7 @@ final class ConnectionPage extends ScrollView {
     private final TextView feedback;
     private final LinearLayout content;
     private final int ink=NativeUi.TEXT, muted=NativeUi.MUTED, surface=NativeUi.SURFACE, bg=NativeUi.BG;
-    private final boolean light=NativeAppearance.glitch&&!NativeAppearance.dark;
+    private final boolean light=!NativeAppearance.dark;
     private final int accent=light?0xff245a99:0xffb2cbf2;
     private final int border=blend(surface,ink,light?.16f:.18f);
     private final int field=blend(bg,surface,.38f);
@@ -33,7 +34,7 @@ final class ConnectionPage extends ScrollView {
     private boolean failure;
 
     ConnectionPage(Context c,String saved,String last,String initialMessage,Runnable submit,Runnable importInvite,
-                   Runnable configureBrowse,Runnable appearance,Runnable updates,Runnable help) {
+                   Runnable configureBrowse,Runnable appearance,Runnable updates,Runnable help,Runnable openRemote) {
         super(c);
         savedAddress=saved;
         setFillViewport(true);
@@ -74,7 +75,9 @@ final class ConnectionPage extends ScrollView {
         TextView title=label("连接到你的知识库",26,ink,true);
         title.setAccessibilityHeading(true);
         intro.addView(title);
-        TextView summary=label(saved.isEmpty()?"在手机上浏览和采集，内容存入电脑或 NAS。":"继续浏览与采集，打开上次使用的服务器。",14,muted,false);
+        TextView summary=label(saved.isEmpty()
+                ?openRemote==null?"在手机上浏览和采集，内容存入电脑或 NAS。":"手机已配置远程采集。要浏览图库，请填写知识库的服务器地址。"
+                :"打开上次使用的知识库，继续浏览与采集。",14,muted,false);
         summary.setLineSpacing(dp(2),1);
         add(intro,summary,7);
         hero.addView(intro,new LinearLayout.LayoutParams(0,-2,1));
@@ -144,12 +147,17 @@ final class ConnectionPage extends ScrollView {
             return true;
         });
         if(!last.isEmpty()&&!last.equals(saved)){
-            previous=NativeUi.button(c,"使用上次连接",()->{address.setText(last);connect.performClick();});
+            previous=NativeUi.button(c,"使用上次连接",()->{restoreAddress(last,last.length(),true);connect.performClick();});
             NativeUi.quiet(previous);
             add(card,previous,3);
         }
 
         rule(card,14);
+        if(openRemote!=null){
+            remote=listButton("打开远程采集","route",openRemote);
+            card.addView(remote,full());
+            rule(card,0);
+        }
         invite=listButton("导入连接邀请","paste",importInvite);
         card.addView(invite,full());
         // The row already supplies its own touch padding.
@@ -180,13 +188,13 @@ final class ConnectionPage extends ScrollView {
         address.setEnabled(!active);
         changeAddress.setEnabled(!active);
         invite.setEnabled(!active);
+        if(remote!=null)remote.setEnabled(!active);
         if(previous!=null)previous.setEnabled(!active);
         if(active)status("",false);
     }
     void status(String message,boolean error){
         notice=message==null?"":message;
         failure=error;
-        if(error)addressMode(true);
         feedback.setText(notice);
         int tint=error?(light?0xff983c30:0xffffafa4):muted;
         feedback.setTextColor(tint);
@@ -196,6 +204,11 @@ final class ConnectionPage extends ScrollView {
     String notice(){return notice;}
     boolean failed(){return failure;}
     boolean isEditingAddress(){return editing;}
+    void invalidAddress(String reason){
+        addressMode(true);
+        status(reason,true);
+        address.requestFocus();
+    }
     void restoreAddress(String value,int caret,boolean wasEditing){
         address.setText(value);
         address.setSelection(Math.max(0,Math.min(address.length(),caret)));

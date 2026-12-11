@@ -97,7 +97,7 @@ final class RouteSmoke {
         checkpoint("Saved beta.22 previous_origin migrated: authorized LAN chosen, zero relay requests");
         MainActivity activity=(MainActivity)test.startActivitySync(new Intent(context(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         test.runOnMainSync(()->WebView.setWebContentsDebuggingEnabled(true));
-        test.runOnMainSync(()->{View root=activity.getWindow().getDecorView();((EditText)find(root,EditText.class)).setText(remote);});touch("连接并打开");until("ZNote · 局域网直连");
+        until(lan);touch("连接并打开");until("ZNote · 局域网直连");
         final String[] url={""};test.runOnMainSync(()->url[0]=((WebView)find(activity.getWindow().getDecorView(),WebView.class)).getUrl());check(url[0].startsWith(lan),"Main library still opened relay");Bundle legacy=new Bundle();legacy.putBoolean("legacy_job",true);check(remote.equals(context().getContentResolver().call(Uri.parse("content://"+context().getPackageName()+".capture-session"),"session",null,legacy).getString("origin")),"Pre-upgrade jobs lost their remote origin");
         share("https://example.com/lan-test");check(control("stats").getInt("localSubmissions")==1,"LAN share not submitted");check(control("stats").getInt("remoteRequests")==0,"LAN capture contacted relay");
         checkpoint("Real Android main UI and share UI use LAN; save and completion, zero relay requests");
@@ -114,7 +114,9 @@ final class RouteSmoke {
         check(MainActivity.normalizeBrowseAddress("http://100.88.1.2:3741/").equals("http://100.88.1.2:3741"),"Private VPN address rejected");
         try{MainActivity.normalizeBrowseAddress("http://8.8.8.8:3741");throw new AssertionError("Public HTTP browse address accepted");}catch(Exception expected){}
         check(lan.equals(ConnectionRoutes.chooseBrowse(remote,lan,remote,browse,value->true)),"Browse did not prefer LAN");
-        check(remote.equals(ConnectionRoutes.chooseBrowse(remote,lan,remote,remote,value->!value.equals(lan))),"Relay considered a gallery");
+        check("".equals(ConnectionRoutes.chooseBrowse(remote,lan,remote,remote,value->!value.equals(lan))),"Gallery selection returned the capture inbox when LAN failed");
+        check("".equals(ConnectionRoutes.chooseBrowse(lan,lan,remote,browse,value->false)),"Both gallery routes offline must keep the native connection page");
+        check(browse.equals(ConnectionRoutes.chooseBrowse(lan,lan,remote,browse,value->value.equals(browse))),"A reachable private gallery should remain available outside the LAN");
         test.runOnMainSync(activity::finish);
         context().getSharedPreferences("MainActivity",0).edit().putString("origin",remote).putString(MainActivity.BROWSE_ORIGIN,browse).commit();
         control("offline");

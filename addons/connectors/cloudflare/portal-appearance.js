@@ -1,10 +1,38 @@
+// Included at the start of both portal routes, before their DOM is painted.
 export const portalAppearanceScript=`
-const appearanceButton=document.getElementById('appearance');let appearanceState={};
-function applyAppearance(value){let a=value;try{a=a||JSON.parse(window.ZNoteAppearance?.snapshot?.()||'null')||JSON.parse(localStorage.getItem('znote-appearance')||'null');}catch{}a=a||{};const glitch=a.style==='glitch';document.documentElement.dataset.style=glitch?'glitch':'minimal';document.documentElement.dataset.motion=a.motion==='still'?'still':'dynamic';const mode=['light','dark','system'].includes(a.mode)?a.mode:'system';document.documentElement.dataset.theme=mode==='system'?(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'):mode;appearanceState={...a,mode};appearanceButton.setAttribute('aria-pressed',String(glitch));appearanceButton.textContent=glitch?'经典外观':'建筑故障';try{localStorage.setItem('znote-appearance',JSON.stringify(a));}catch{}}
-appearanceButton.onclick=()=>{const a={...appearanceState,style:document.documentElement.dataset.style==='glitch'?'minimal':'glitch',mode:appearanceState.mode||'system'};applyAppearance(a);try{window.ZNoteAppearance?.set?.(JSON.stringify(a));}catch{}};
-window.addEventListener('znote:native-appearance',e=>applyAppearance(e.detail));window.ZNoteAppearance?.subscribe?.(applyAppearance);matchMedia('(prefers-color-scheme:dark)').addEventListener('change',()=>applyAppearance());applyAppearance();
+(()=>{
+  const root=document.documentElement,media=matchMedia('(prefers-color-scheme: dark)');
+  let state;
+  function read(){
+    let stored={},native={};
+    try{stored=JSON.parse(localStorage.getItem('znote-appearance')||'{}')||{};}catch{}
+    try{native=JSON.parse(window.ZNoteAppearance?.snapshot?.()||'{}')||{};}catch{}
+    return {...stored,...native};
+  }
+  function paint(value){
+    state=value||read();const mode=['light','dark','system'].includes(state.mode)?state.mode:'system';
+    root.dataset.theme=mode==='system'?(media.matches?'dark':'light'):mode;
+    root.dataset.style=state.style==='glitch'?'glitch':'minimal';
+    root.dataset.motion=state.motion==='still'?'still':'dynamic';
+    const button=document.getElementById('appearance');
+    if(button){button.setAttribute('aria-pressed',String(root.dataset.style==='glitch'));button.textContent=root.dataset.style==='glitch'?'经典外观':'建筑故障';}
+  }
+  function attach(){
+    const button=document.getElementById('appearance');paint();
+    if(button)button.onclick=()=>{
+      const next={...state,style:root.dataset.style==='glitch'?'minimal':'glitch',mode:state.mode||'system'};paint(next);
+      try{localStorage.setItem('znote-appearance',JSON.stringify(next));}catch{}
+      try{window.ZNoteAppearance?.set?.(JSON.stringify(next));}catch{}
+    };
+  }
+  paint();document.addEventListener('DOMContentLoaded',attach,{once:true});
+  window.addEventListener('znote:native-appearance',event=>paint({...state,...event.detail}));
+  window.ZNoteAppearance?.subscribe?.(value=>paint({...state,...value}));
+  media.addEventListener('change',()=>paint(state));
+})();
 `;
 export const portalAppearanceCss=`
+html[data-theme=light]{color-scheme:light}
 html[data-style=minimal][data-theme=light]{color-scheme:light;background:#f2f5f9;color:#1d2b40}
 html[data-style=minimal][data-theme=light] :is(form,section>section){background:#fff;border-color:#d4dce8}
 html[data-style=minimal][data-theme=light] :is(input,select,textarea){background:#f5f7fb;color:#1d2b40;border-color:#c6d1e0}
