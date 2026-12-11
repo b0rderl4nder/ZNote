@@ -33,7 +33,11 @@ export const portalAppearanceScript=`
 })();
 `;
 export const portalAppearanceCss=`
-html[data-client=android] :is(.browser-tools,#appearance){display:none}
+html[data-client=android] :is(.browser-tools,#appearance,.portal-header>.logo,.portal-header>div){display:none}
+html[data-client=android] main{margin:12px auto 24px}
+html[data-client=android] .portal-header{justify-content:flex-end;padding:0;margin-bottom:8px;background:none}
+html[data-client=android][data-theme=light] #online{color:#52647c}
+html[data-client=android][data-theme=dark] #online{color:#afbdd0}
 html[data-theme=light]{color-scheme:light}
 html[data-style=minimal][data-theme=light]{color-scheme:light;background:#f2f5f9;color:#1d2b40}
 html[data-style=minimal][data-theme=light] :is(form,section>section){background:#fff;border-color:#d4dce8}

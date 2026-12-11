@@ -39,6 +39,9 @@ try{
   assert.equal(await reopened.locator('#login').isVisible(),false);
   offline=false;await click(reopened.getByRole('button',{name:'重新连接'}));
   await reopened.locator('#workspace').waitFor();
+  assert.equal(await reopened.locator('.portal-header h1').isVisible(),false);
+  assert.equal(await reopened.locator('#online').isVisible(),true);
+  assert.equal(await page.locator('.portal-header h1').isVisible(),true);
   assert.equal(await reopened.locator('.browser-tools').isVisible(),false);
   assert.equal(await reopened.locator('#appearance').isVisible(),false);
   assert.equal(await page.locator('.browser-tools').isVisible(),true);
