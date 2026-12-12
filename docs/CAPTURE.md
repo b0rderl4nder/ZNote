@@ -52,6 +52,6 @@ Pixiv 受限作品可在手机 ZNote 内登录，ugoira 动画目前交给电脑
 
 Android 和主浏览器扩展优先使用已配置、已授权且可达的局域网连接；不可达时，可通过已配置的 Cloudflare 备用入口提交作品链接。服务器仍需保持运行并能访问来源平台。
 
-远程收件箱不是完整图库代理，也不承接通用媒体或截图上传。截图、正文附件与原文件上传需要直连；完整图库在外浏览需另配访问通道。[Cloudflare 设置与一键连接](../addons/connectors/cloudflare/README.md)
+远程收件箱只投递链接。截图、正文附件与原文件上传需要直连。在已有私有访问通道时，可在 Android 连接页的「设置外出浏览地址」填写同一台 ZNote 的私网地址，App 优先直连，外出时仍可通过这个地址登录图库。[Android 连接说明](CLIENTS.md#android) · [Cloudflare 设置与一键连接](../addons/connectors/cloudflare/README.md)
 
 微信使用独立收件通道，不依赖手机与服务器同网；需主机联网、服务运行且已绑定账号。[微信接入](../addons/connectors/weixin/README.md)

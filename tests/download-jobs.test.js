@@ -32,7 +32,23 @@ test('capture completion signals gallery refresh once and preserves existing imp
  const s=new TaskStore();s.setRemote({imports:[],captures:[{id:'c',status:'running'}],exports:[]});assert.equal(s.changes,0);s.setRemote({imports:[],captures:[{id:'c',status:'completed'}]});assert.equal(s.changes,1);s.setRemote({imports:[]});assert.equal(s.remote.captures.length,1);assert.equal(s.changes,1);s.dispose();
 });
 
-test('old tasks retried or completed recently are included by their latest activity',()=>{const rows=downloadJobs({captures:[{id:'old',created_at:'2020-01-01',last_attempt_at:'2026-11-03',status:'running'},{id:'done',created_at:'2020-01-01',finished_at:'2026-11-04',status:'completed'}]});assert.deepEqual(filterDownloads(rows,{now,days:'7'}).map(j=>j.remote_id),['done','old']);});
+test('filter by latest activity and keep active retries ahead of later completions',()=>{const rows=downloadJobs({captures:[{id:'old',created_at:'2020-01-01',last_attempt_at:'2026-11-03',status:'running'},{id:'done',created_at:'2020-01-01',finished_at:'2026-11-04',status:'completed'}]});assert.deepEqual(filterDownloads(rows,{now,days:'7'}).map(j=>j.remote_id),['old','done']);});
+
+test('remote inbox shows unclaimed work and reconciles handoff with one authoritative local record',()=>{
+ const inbox={status:'online',jobs:[
+  {id:'pending',status:'queued',created_at:'2026-11-03',collection_id:'library'},
+  {id:'claimed',local_id:'local-1',status:'running',created_at:'2026-11-03',collection_id:'library'},
+  {id:'posting',status:'queued',created_at:'2026-11-03',collection_id:'library'},
+ ]};
+ const captures=[
+  {id:'local-1',status:'completed',created_at:'2026-11-03',collection_id:'library'},
+  {id:'local-2',request_id:'cf:posting',status:'failed',stage:'partial',created_at:'2026-11-03',collection_id:'library'},
+ ];
+ const rows=filterDownloads(downloadJobs({captures,inbox}),{scope:'library',now});
+ assert.deepEqual(new Set(rows.map(row=>row.id)),new Set(['inbox:pending','capture:local-1','capture:local-2']));
+ assert.equal(rows.find(row=>row.id==='inbox:pending').state,'active');
+ assert.equal(rows.find(row=>row.id==='capture:local-2').route,'远程收件箱');
+});
 
 test('record removal uses dedicated routes, never cancels active work or deletes content',async()=>{
  const {removeDownloads}=await import('../src/download-jobs.js'),calls=[];

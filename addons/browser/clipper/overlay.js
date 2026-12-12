@@ -47,6 +47,21 @@
     renderedCards = new Map(),
     mediaTasks = new Map(), taskSummary,
     scanTimer, scanInFlight, scanQueued=false, lastScan=0;
+  const capturedHls = new Map();
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (event.source !== window || event.origin !== location.origin || data?.source !== 'znote-topfaps-hls-v1') return;
+    try {
+      const page = new URL(location.href), url = new URL(data.url);
+      const id = page.pathname.match(/^\/video\/(\d+)(?:\/|$)/)?.[1];
+      if (!id || url.origin !== page.origin || url.pathname !== `/m3u8/${id}.m3u8` ||
+          typeof data.playlist !== 'string' || data.playlist.length > 256 * 1024 ||
+          !data.playlist.trimStart().startsWith('#EXTM3U')) return;
+      capturedHls.set(url.href, data.playlist);
+      while (capturedHls.size > 4) capturedHls.delete(capturedHls.keys().next().value);
+      if (enabled && !siteBlocked) pushCapturedHls().catch(() => {});
+    } catch {}
+  });
   const own = (event) => event.composedPath().includes(host) || event.composedPath().includes(globalThis.ZNotePageTools?.host);
   const shortcutHelp = () => saveAction==='download'?`${downloadKey.toUpperCase()} 下载`:`${saveKey.toUpperCase()} 入库`;
   async function refreshSettings() {
@@ -240,8 +255,9 @@
     for(const entry of performance.getEntriesByType('resource').slice(-300))rememberMedia(entry);
     preview.classList.add("hidden");
     try {
-      const state = await send({ type: "media-start" });
+      let state = await send({ type: "media-start" });
       enabled = state.enabled;
+      state = await pushCapturedHls(state);
       resources = state.resources;
       scan();
       draw();
@@ -266,6 +282,15 @@
     } catch (e) {
       notify("下载与预览可直接使用；入库请先点“连接设置”。");
     }
+  }
+  async function pushCapturedHls(state) {
+    if (!enabled || siteBlocked) return state;
+    for (const [url, playlist] of capturedHls) {
+      state = await send({ type: 'media-hls-snapshot', url, playlist });
+      capturedHls.delete(url);
+    }
+    if (state?.resources) { resources = state.resources; draw(); }
+    return state;
   }
   async function poll() {
     clearTimeout(pollTimer);
@@ -665,7 +690,7 @@
     window.addEventListener('resize', placePreview);
     window.addEventListener('znote-hide-preview',hide);
     let pageURL=location.href;
-    const pageChanged=()=>{if(pageURL===location.href)return;pageURL=location.href;closeInlinePreview();hide();resources=[];recentMedia.clear();selectedVariants.clear();for(const entry of renderedCards.values())entry.node.remove();renderedCards.clear();draw();pawControls?.checkRoute();};
+    const pageChanged=()=>{if(pageURL===location.href)return;pageURL=location.href;closeInlinePreview();hide();resources=[];capturedHls.clear();recentMedia.clear();selectedVariants.clear();for(const entry of renderedCards.values())entry.node.remove();renderedCards.clear();draw();pawControls?.checkRoute();};
     for(const event of ['popstate','hashchange','pageshow','znote-page-changed'])window.addEventListener(event,pageChanged);
     window.addEventListener('znote-work-updated',()=>{
       pageChanged();

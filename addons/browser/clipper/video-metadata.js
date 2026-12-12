@@ -25,5 +25,19 @@
     title ||= clean(video?.getAttribute('title')||video?.getAttribute('aria-label'))||clean(document.title);
     return {title,author,author_url,source_url,poster,work_id,metadata_rank:rank};
   };
-  chrome.runtime.onMessage.addListener((message,sender,reply)=>{if(message.type!=='video-metadata')return;const video=[...document.querySelectorAll('video')].find(v=>v.currentSrc===message.url||v.src===message.url);const matched=globalThis.ZNoteDouyinMetadataForUrl?.(message.url);reply(matched||(globalThis.ZNoteDouyinMetadataForUrl&&!video?null:globalThis.ZNoteVideoMetadata(video)));});
+  chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+    if(message.type==='task-source-metadata'){
+      const exact = new URL(location.href);exact.hash = '';
+      if(exact.href!==message.source)return;
+      const gallery = text(document,'#gn') || text(document,'#gj');
+      const galleryCover = document.querySelector('#gd1 [style]')?.getAttribute('style')?.match(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/i)?.[1];
+      const metadata = globalThis.ZNoteVideoMetadata(document.querySelector('video'));
+      reply({ title:gallery||metadata.title, thumbnail:safe(galleryCover||text(document,'meta[property="og:image"],meta[name="twitter:image"]')||metadata.poster) });
+      return;
+    }
+    if(message.type!=='video-metadata')return;
+    const video=[...document.querySelectorAll('video')].find(v=>v.currentSrc===message.url||v.src===message.url);
+    const matched=globalThis.ZNoteDouyinMetadataForUrl?.(message.url);
+    reply(matched||(globalThis.ZNoteDouyinMetadataForUrl&&!video?null:globalThis.ZNoteVideoMetadata(video)));
+  });
 })();

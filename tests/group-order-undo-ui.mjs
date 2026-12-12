@@ -10,7 +10,17 @@ const post=async(path,data)=>{const r=await context.request.post(base+path,{data
 const get=async path=>{const r=await context.request.get(base+path);assert.ok(r.ok(),await r.text());return r.json();};
 const dialog=name=>page.getByRole('dialog',{name,exact:true}),order=dialog('调整图片顺序'),image=dialog('图片详情'),noteDetail=dialog('图文笔记');
 const orderIds=async id=>(await get('/api/item-groups/order?id='+id)).items.map(i=>i.id);
-async function sort(detail,button){await detail.getByRole('button',{name:button,exact:true}).click();await order.locator('.order-card').nth(2).waitFor();await order.locator('.order-card').last().dragTo(order.locator('.order-card').first());await order.getByRole('button',{name:'保存顺序',exact:true}).click();await order.waitFor({state:'hidden'});await detail.getByRole('button',{name:'撤销排序',exact:true}).waitFor();}
+async function saveSort(trigger){
+  await trigger.click();
+  await order.locator('.order-card').nth(2).waitFor();
+  await order.locator('.order-card').last().dragTo(order.locator('.order-card').first());
+  await order.getByRole('button',{name:'保存顺序',exact:true}).click();
+  await order.waitFor({state:'hidden'});
+}
+async function sort(detail,button){
+  await saveSort(detail.getByRole('button',{name:button,exact:true}));
+  await detail.getByRole('button',{name:'撤销排序',exact:true}).waitFor();
+}
 try{
   await post('/api/auth/setup',{password:'0921'});const library=await post('/api/collections',{name:'视觉参考'}),images=[];
   for(let index=0;index<3;index++){const buffer=await sharp({create:{width:600,height:800,channels:3,background:['#8a9ab9','#aa8eac','#a0aa78'][index]}}).png().toBuffer();const r=await context.request.post(base+'/api/assets',{multipart:{file:{name:'page.png',mimeType:'image/png',buffer},title:'页面 '+(index+1),collection_id:library.id,group_key:'pixiv:art:123',group_title:'三页参考',group_index:String(index)}});assert.ok(r.ok());images.push(await r.json());}
@@ -32,10 +42,16 @@ try{
   await image.getByText('第 1 / 3 张',{exact:true}).waitFor();
   await page.setViewportSize({width:1366,height:768});await sort(image,'调整顺序');await page.keyboard.press('Escape');await page.reload();
   await page.getByRole('button',{name:'最近操作',exact:true}).click();const history=dialog('最近操作');await history.locator('.undo-row').filter({hasText:'整组排序'}).first().getByRole('button',{name:'撤销',exact:true}).click();assert.deepEqual(await orderIds(images[0].id),images.map(i=>i.id));await history.getByRole('button',{name:'关闭窗口',exact:true}).click();
-  await page.getByRole('button',{name:'打开 排版笔记',exact:true}).click();await sort(noteDetail,'调整配图顺序');
+  await page.getByRole('button',{name:'打开 排版笔记',exact:true}).click();
+  await noteDetail.getByRole('button',{name:'笔记信息',exact:true}).click();
+  const noteInfo=dialog('笔记信息');
+  await saveSort(noteInfo.getByRole('button',{name:'调整配图顺序',exact:true}));
+  await noteInfo.getByRole('button',{name:'关闭窗口',exact:true}).click();
   await noteDetail.getByRole('button',{name:'撤销排序',exact:true}).click();await noteDetail.getByRole('button',{name:'撤销排序',exact:true}).waitFor({state:'hidden'});assert.equal((await get('/api/items/'+note.id)).content,note.content);assert.equal(await noteDetail.locator('.markdown-preview a[href="https://example.com"]').count(),1);
   // Typing while the undo response is in flight remains a local draft.
-  await sort(noteDetail,'调整配图顺序');await noteDetail.getByRole('button',{name:'编辑',exact:true}).click();let releaseUndo,seenUndo;const arrived=new Promise(r=>seenUndo=r),release=new Promise(r=>releaseUndo=r);
+  await noteDetail.getByRole('button',{name:'编辑',exact:true}).click();
+  await sort(noteDetail,'调整配图顺序');
+  let releaseUndo,seenUndo;const arrived=new Promise(r=>seenUndo=r),release=new Promise(r=>releaseUndo=r);
   await page.route('**/api/undo/*',async route=>{const response=await route.fetch();seenUndo();await release;await route.fulfill({response});});
   await noteDetail.getByRole('button',{name:'撤销排序',exact:true}).click();await arrived;
   const editor=noteDetail.locator('.markdown-editor'),typed=await editor.inputValue()+'\n\n撤销期间继续输入';await editor.fill(typed);releaseUndo();await noteDetail.getByRole('button',{name:'撤销排序',exact:true}).waitFor({state:'hidden'});assert.equal(await editor.inputValue(),typed);assert.equal((await get('/api/items/'+note.id)).content,note.content);

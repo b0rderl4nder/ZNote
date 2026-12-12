@@ -2,6 +2,7 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 const parser = unified().use(remarkParse);
 export function markdownImages(content, includeLocal = false) {
+  if (typeof content === 'string' && !content.includes('![')) return [];
   const tree = parser.parse(content), definitions = new Map(), images = [];
   const walk = (node, fn) => { fn(node); for (const child of node.children || []) walk(child,fn); };
   walk(tree,node=>{if(node.type==='definition') definitions.set(node.identifier,node);});

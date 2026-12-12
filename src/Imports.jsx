@@ -1,18 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Dialog } from './ui.jsx';
 import { HelpHint } from './HelpHint.jsx';
-import { api, send } from './api.js';
+import { send } from './api.js';
 import './imports.css';
 import {useTaskStore,useTaskSnapshot} from './Tasks.jsx';
 import {CapturePanel} from './CapturePanel.jsx';
 
-export function ImportsDialog({ collections, currentCollection, onClose, onComplete, onOpen }) {
+export function ImportsDialog({ collections, currentCollection, onClose, onOpen }) {
   const taskStore=useTaskStore(),{remote}=useTaskSnapshot(),jobs=remote.imports;
   const [url, setUrl] = useState(''), [collection, setCollection] = useState(currentCollection || ''), [tags, setTags] = useState('');
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const seen = useRef(new Set()), complete = useRef(onComplete); complete.current = onComplete;
-  useEffect(()=>{taskStore.watchers++;taskStore.refreshRemote();return()=>{taskStore.watchers--}},[taskStore]);
-  useEffect(()=>{for(const job of jobs)if(job.status==='completed'&&!seen.current.has(job.id)){seen.current.add(job.id);complete.current();}},[jobs]);
+  useEffect(()=>{taskStore.liveWatchers++;taskStore.refreshRemote();return()=>{taskStore.liveWatchers--}},[taskStore]);
   async function submit(e) {
     e.preventDefault(); setError(''); setBusy(true);
     try { await send('/api/imports', { url: url.trim(), collection_id: collection || null, tags: tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }); taskStore.refreshRemote(); setUrl(''); }
@@ -20,7 +18,7 @@ export function ImportsDialog({ collections, currentCollection, onClose, onCompl
   }
   return <Dialog title="网络采集" onClose={onClose} className="import-dialog">
     <div className="import-body">
-      <CapturePanel collections={collections} currentCollection={currentCollection} onComplete={onComplete} onOpen={onOpen}/>
+      <CapturePanel collections={collections} currentCollection={currentCollection} jobs={remote.captures.slice(0,100)} onRefresh={taskStore.refreshRemote} onOpen={onOpen}/>
       <details><summary>视频专用采集与旧任务</summary>
       <div className="inline-heading"><h3>保存网页视频</h3><HelpHint label="网络视频采集">粘贴哔哩哔哩、抖音、小红书或 X 的单条视频链接，来源自动写进备注。单条最多 500 MB，音视频合并不重新编码。需要登录或验证的资源可能无法获取；图片可用浏览器扩展采集。</HelpHint></div>
       <form onSubmit={submit} className="import-form">

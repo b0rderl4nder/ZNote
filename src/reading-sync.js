@@ -1,5 +1,6 @@
 import { api } from './api.js';
 const KEY='znote:reading-pending:v1';
+const hasOwn=(value,key)=>Object.prototype.hasOwnProperty.call(value,key);
 function uuid() { const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;const s=[...b].map(n=>n.toString(16).padStart(2,'0')).join('');return `${s.slice(0,8)}-${s.slice(8,12)}-${s.slice(12,16)}-${s.slice(16,20)}-${s.slice(20)}`; }
 function read(key=KEY) { try { const text=localStorage.getItem(key)||'{}';if(text.length>64000)return {};const value=JSON.parse(text);return value&&typeof value==='object'&&!Array.isArray(value)?value:{}; } catch { return {}; } }
 
@@ -18,8 +19,8 @@ export class ReadingSync {
   }
   emit(value={}) { Object.assign(this.state,value);if(!this.disposed)this.onChange({...this.state}); }
   scoped(data) {
-    if(Object.hasOwn(data,'collection_id')&&data.collection_id!==this.library)throw Error('浏览记录知识库不匹配，请刷新重试');
-    return {...data,entries:(data.entries||[]).filter(entry=>!Object.hasOwn(entry,'collection_id')||entry.collection_id===this.library)};
+    if(hasOwn(data,'collection_id')&&data.collection_id!==this.library)throw Error('浏览记录知识库不匹配，请刷新重试');
+    return {...data,entries:(data.entries||[]).filter(entry=>!hasOwn(entry,'collection_id')||entry.collection_id===this.library)};
   }
   persist(claim=false) {
     try {

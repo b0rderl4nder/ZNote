@@ -13,7 +13,7 @@ try{
  runtime.db.exec('BEGIN');for(let i=1;i<1800;i++){const row={...original,id:randomUUID(),title:'素材 '+String(i).padStart(4,'0'),content:'完整说明 [来源](https://example.com) '+('正文'.repeat(1000))};insert.run(...columns.map(c=>row[c]));ids.push(row.id)}runtime.db.exec('COMMIT');
  const note=await post('/api/items',{collection_id:b.id,title:'长篇笔记',content:'正文'.repeat(10000)+'末尾不能丢失'});
  await context.addInitScript(()=>{if(localStorage.getItem('znote:auto-pages')===null)localStorage.setItem('znote:auto-pages','false')});
- await page.goto(base);await loaded();await page.locator('.sort-trigger').click();await page.getByRole('combobox',{name:'排序方式'}).selectOption('title');await page.getByRole('button',{name:'完成',exact:true}).click();await loaded();
+ await page.goto(base);await loaded();await page.locator('.sort-trigger').click();await page.getByRole('combobox',{name:'排序方式'}).selectOption('title');await page.getByRole('combobox',{name:'排序方向'}).selectOption('asc');await page.getByRole('button',{name:'完成',exact:true}).click();await loaded();
  await page.getByRole('button',{name:'选择内容',exact:true}).click();await loaded();await page.getByRole('button',{name:'选择 素材 0001',exact:true}).click();
  await page.getByRole('checkbox',{name:'滚动自动加载',exact:true}).check();await page.waitForFunction(()=>Number(document.querySelector('.browse-pagination')?.dataset.windowSize)>=120);await stable();
  const idleStart=requests.length;await page.waitForTimeout(650);assert.equal(requests.length,idleStart,'idle footer must not pull the whole library');
@@ -29,9 +29,16 @@ try{
  await page.route('**/api/items?**',route=>{const u=new URL(route.request().url());if(u.searchParams.has('cursor'))route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'测试网络暂不可用'})});else route.continue()});
  await page.getByRole('checkbox',{name:'滚动自动加载',exact:true}).check();await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await page.getByRole('button',{name:'重试加载',exact:true}).waitFor();const failedCount=requests.length;await page.waitForTimeout(500);assert.equal(requests.length,failedCount);
  await page.screenshot({path:resolve('artifacts/v0919-browse-retry-desktop.png')});await page.unroute('**/api/items?**');await page.getByRole('button',{name:'重试加载',exact:true}).click();await stable();await page.getByRole('button',{name:'加载更多内容',exact:true}).waitFor();
- // Concurrent writes stop offset traversal rather than skipping or duplicating.
- const beforeChange=await windowState();await context.request.patch(base+'/api/items/'+ids[100],{data:{version:1,favorite:true}});await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await page.locator('.browse-page-error').getByRole('button',{name:'刷新内容',exact:true}).waitFor();assert.deepEqual(await windowState(),beforeChange);
- await page.getByRole('checkbox',{name:'滚动自动加载',exact:true}).uncheck();await page.locator('.browse-page-error').getByRole('button',{name:'刷新内容',exact:true}).click();await loaded();
+ // Reconcile a real change to the current library while retaining the visible card.
+ const update=await context.request.patch(base+'/api/items/'+ids[100],{data:{version:1,favorite:true}});assert.ok(update.ok(),await update.text());
+ await nextPage();assert.equal(await page.locator('.browse-page-error').count(),0);
+ // A second write during recovery leaves the old window intact. No automatic retry loop.
+ const beforeChange=await windowState();let conflicts=0;
+ const alwaysChanging=route=>new URL(route.request().url()).searchParams.has('cursor')?(conflicts++,route.fulfill({status:409,json:{error:'内容已变化，请刷新后继续浏览'}})):route.continue();
+ await page.route('**/api/items?**',alwaysChanging);
+ await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await page.locator('.browse-page-error').getByRole('button',{name:'刷新内容',exact:true}).waitFor();assert.deepEqual(await windowState(),beforeChange);
+ await page.waitForTimeout(250);assert.equal(conflicts,2);
+ await page.getByRole('checkbox',{name:'滚动自动加载',exact:true}).uncheck();await page.unroute('**/api/items?**',alwaysChanging);await page.locator('.browse-page-error').getByRole('button',{name:'刷新内容',exact:true}).click();await loaded();
  const anchor=await position();await page.getByRole('button',{name:'加载靠前内容',exact:true}).evaluate(e=>e.click());await stable();await page.waitForTimeout(100);assert.equal((await position()).id,anchor.id);assert.ok(Math.abs((await position()).top-anchor.top)<5);
  // Summaries are never passed into editors as complete content.
  await page.route('**/api/items?**',async route=>{if(new URL(route.request().url()).searchParams.has('cursor'))await new Promise(r=>setTimeout(r,500));await route.continue()});
@@ -39,5 +46,5 @@ try{
  await page.locator('.collections-nav').getByRole('button',{name:/^另一个库 /}).click();await loaded();await page.waitForTimeout(600);assert.equal(await page.locator('.item-card').count(),1);assert.equal(await page.locator('.item-card').getAttribute('data-item-id'),note.id);await page.getByRole('button',{name:'打开 长篇笔记',exact:true}).click();await page.getByRole('dialog').waitFor();assert.ok(await page.getByText(/末尾不能丢失/).count());await page.keyboard.press('Escape');
  await page.setViewportSize({width:390,height:844});await page.evaluate(()=>{document.documentElement.dataset.theme='dark';document.documentElement.dataset.palette='slate'});await page.waitForTimeout(250);await page.screenshot({path:resolve('artifacts/v0919-browse-mobile.png')});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await page.reload();await loaded();assert.equal(await page.getByRole('checkbox',{name:'滚动自动加载',exact:true}).isChecked(),false);assert.deepEqual(errors,[]);
- const report={peakMountedCards:peak,windowAfterLongBrowse:state,pageRequests:requests.length,checks:['automatic next pages','300-record bound','retained selection','retry without loop','changed cursor pauses','previous page anchor','full note detail','mobile','persisted manual mode']};await writeFile('artifacts/v0919-browse-verification.json',JSON.stringify(report,null,2));console.log('PASS',JSON.stringify(report));
+ const report={peakMountedCards:peak,windowAfterLongBrowse:state,pageRequests:requests.length,checks:['automatic next pages','300-record bound','retained selection','retry without loop','one concurrent change recovered','repeated change pauses','previous page anchor','full note detail','mobile','persisted manual mode']};await writeFile('artifacts/v0919-browse-verification.json',JSON.stringify(report,null,2));console.log('PASS',JSON.stringify(report));
 }finally{await browser.close();await runtime.trash.stop();await runtime.imports.stop();await runtime.backups.stop();await runtime.webhooks.stop();await new Promise(r=>server.close(r));runtime.db.close()}

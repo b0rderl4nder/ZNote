@@ -34,7 +34,13 @@ export async function renderDouyinCapture(source,signal){
     if(closed){signal.throwIfAborted();throw fail('抖音页面解析超时，可重试');}
     const context=await browser.newContext({serviceWorkers:'block',acceptDownloads:false,viewport:{width:1280,height:800}});
     let count=0;
-    await context.route('**/*',route=>{const r=route.request();return (++count>250||!allowedCaptureRequest(r.url(),r.resourceType())?route.abort():route.continue()).catch(()=>{});});
+    await context.route('**/*',route=>{
+      const request=route.request();
+      // Count only requests we would send. Blocked images and trackers
+      // must not exhaust the budget ahead of the work's detail request.
+      const allowed=allowedCaptureRequest(request.url(),request.resourceType());
+      return (allowed&&++count<=250?route.continue():route.abort()).catch(()=>{});
+    });
     const page=await context.newPage();context.on('page',p=>{if(p!==page)p.close().catch(()=>{});});
     let plan,filterReason;
     page.on('response',async response=>{

@@ -32,7 +32,7 @@ test('X playback records bind variants to the owning post, prefer high bitrate M
 test('browser X data binds post identity and permits only own X media, with ordered originals and tags',()=>{
   const plan=extractBrowserXPost(browserPost,source);
   assert.equal(plan.images.length,4);assert.match(plan.images[0],/name=orig/);assert.deepEqual(plan.tags,['画画']);assert.equal(plan.author,'作者 @Tir_al_');
-  for(const [raw,url] of [[{...browserPost,id:'123'},source],[browserPost,'https://evil.test/user/status/2107765375521939865'],[{...browserPost,images:['http://127.0.0.1/1.jpg']},source],[{...browserPost,images:['https://pbs.twimg.com/profile_images/avatar.jpg']},source],[{...browserPost,text:'x'.repeat(100001)},source],[{...browserPost,images:[...browserPost.images,browserPost.images[0]]},source]])assert.throws(()=>extractBrowserXPost(raw,url));
+  for(const [raw,url] of [[{...browserPost,id:'123'},source],[browserPost,'https://evil.test/user/status/2107765375521939865'],[{...browserPost,images:['http://127.0.0.1/1.jpg']},source],[{...browserPost,images:['https://pbs.twimg.com/profile_images/avatar.jpg']},source],[{...browserPost,text:'x'.repeat(100001)},source],[{...browserPost,images:Array.from({length:101},(_,index)=>`https://pbs.twimg.com/media/over${index}.jpg`)},source]])assert.throws(()=>extractBrowserXPost(raw,url));
 });
 
 test('X page records retain full ordered photos even without photo DOM and keep quoted media bound to its own id',async()=>{
@@ -40,6 +40,31 @@ test('X page records retain full ordered photos even without photo DOM and keep 
   const photo=i=>({type:'photo',media_url_https:`https://pbs.twimg.com/media/own${i}.jpg`});
   const rows=context.ZNoteXVideoRecords({tweet:{rest_id:browserPost.id,legacy:{extended_entities:{media:[photo(1),photo(2),photo(3),photo(4),{type:'photo',media_url_https:'https://evil.test/private.jpg'}]}},quoted_status_result:{result:{rest_id:'123',legacy:{extended_entities:{media:[{type:'photo',media_url_https:'https://pbs.twimg.com/media/quote.jpg'}]}}}}}});
   const own=rows.find(row=>row.id===browserPost.id);assert.deepEqual(Array.from(own.images),[1,2,3,4].map(i=>photo(i).media_url_https));assert.equal(rows.find(row=>row.id==='123').images.length,1);assert.equal(own.video_urls.length,0);
+});
+test('same-work X fallback does not save an undersized gallery and retries the same task',async()=>{
+  const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
+  const images=Array.from({length:20},(_,index)=>`https://pbs.twimg.com/media/gallery${index}.jpg`);
+  const saved=new Map();let available=4;
+  const manager=createCaptureManager({db,dataDir:'unused',validateCollection:()=>{},work:fn=>fn(),exists:id=>saved.get(id),
+    page:async url=>({plan:extractXPost({id_str:browserPost.id,mediaDetails:images.slice(0,available).map(media_url_https=>({type:'photo',media_url_https}))},url)}),
+    image:async()=>Buffer.from('image'),saveImage:async(_,item)=>{saved.set(item.id,item);return item;},saveNote:()=>assert.fail('unexpected note')});
+  try {
+    const hint={id:browserPost.id,reason:'media',expected_images:20};
+    assert.throws(()=>manager.add({text:source,browser_hint:{...hint,id:'123'}}),/不匹配/);
+    const job=manager.add({text:source,collection_id:'target',image_mode:'group',browser_hint:hint});
+    await assert.rejects(manager.wait(job.id,AbortSignal.timeout(5000)),/4\/20 张/);
+    assert.equal(saved.size,0);
+    assert.equal(manager.get(job.id).stage,'needs_source');
+    assert.equal(manager.get(job.id).source_url,source);
+    available=20;
+    manager.retry(job.id);
+    const done=await manager.wait(job.id,AbortSignal.timeout(5000));
+    assert.equal(done.media_progress.saved,20);
+    assert.equal(done.media_progress.expected,20);
+    assert.equal(saved.size,20);
+    assert.deepEqual([...saved.values()].map(item=>item.group_index),images.map((_,index)=>index));
+    assert.equal(new Set([...saved.values()].map(item=>item.group_key)).size,1);
+  } finally {await manager.stop();db.close();}
 });
 test('fresh browser data rescues a failed embed task, preserves grouping and dedupe; readonly resolution never writes',async()=>{
   const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');

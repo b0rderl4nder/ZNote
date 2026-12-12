@@ -15,7 +15,7 @@
   };
   function mediaRecord(id){return new Promise(resolve=>{
     const nonce=crypto.randomUUID();const done=row=>{clearTimeout(timer);window.removeEventListener('znote-x-video-response',listener);resolve(row);};
-    const listener=event=>{if(event.detail?.id===id&&event.detail?.nonce===nonce)done({video_urls:Array.isArray(event.detail.video_urls)?event.detail.video_urls.slice(0,16):[],videos:Array.isArray(event.detail.videos)?event.detail.videos.slice(0,4):[],video_count:Number(event.detail.video_count)||0,video:!!event.detail.video,images:Array.isArray(event.detail.images)?event.detail.images.slice(0,4):[]});};
+    const listener=event=>{if(event.detail?.id===id&&event.detail?.nonce===nonce)done({video_urls:Array.isArray(event.detail.video_urls)?event.detail.video_urls.slice(0,16):[],videos:Array.isArray(event.detail.videos)?event.detail.videos.slice(0,4):[],video_count:Number(event.detail.video_count)||0,video:!!event.detail.video,images:Array.isArray(event.detail.images)?event.detail.images.slice(0,101):[],photo_count:Number(event.detail.photo_count)||0});};
     const timer=setTimeout(()=>done({video_urls:[],images:[]}),500);window.addEventListener('znote-x-video-response',listener);window.dispatchEvent(new CustomEvent('znote-x-video-request',{detail:{id,nonce}}));
   });}
   async function read(source) {
@@ -47,28 +47,38 @@
       const players=[...article.querySelectorAll('video,[data-testid="videoPlayer"]')].filter(node=>own(node,article));
       let video=players.length>0;
       const record=await mediaRecord(target.id),video_urls=record.video_urls;
-      if(record.video_count>1&&record.videos.length!==record.video_count)return {error:'尚未读取到本帖全部视频的播放地址，请显示并播放各段视频后重试'};
+      const fallback=(error,reason,counts={})=>({error,browserHint:{id:target.id,reason,...counts}});
+      if(record.video_count>4)return {error:'这条推文超过 4 段视频，未截断保存'};
       // React/GraphQL retains every original even if X has not mounted its
       // photo DOM yet. Keep the post's canonical order, excluding quotes.
       const originals=[];
       for(const value of record.images){try{const u=new URL(value);if(u.protocol==='https:'&&u.hostname==='pbs.twimg.com'&&!u.username&&!u.password&&!u.port&&u.pathname.startsWith('/media/')){u.searchParams.set('name','orig');if(!originals.includes(u.href))originals.push(u.href);}}catch{}}
       video ||= record.video||video_urls.length>0;
-      if(originals.length||video)images.splice(0,images.length,...originals);
+      if(video||originals.length>=images.length)images.splice(0,images.length,...originals);
+      if(images.length>100)return {error:'这条推文超过 100 张图片，未截断保存'};
       // Never archive just text while the post's gated media is unavailable.
       const photoSlots=[...article.querySelectorAll('[data-testid="tweetPhoto"]')].filter(node=>own(node,article)&&!node.closest('[data-testid="videoPlayer"]'));
       // X can retain the warning container after it has supplied all originals.
       // Only block unavailable media, not the mere presence of that container.
-      const completePhotos=!video&&images.length>0&&photoSlots.length<=images.length;
-      if((!video&&photoSlots.length>images.length)||(!completePhotos&&[...article.querySelectorAll('[data-testid="sensitiveMediaWarning"]')].some(node=>own(node,article))))return {error:'请先在原帖中显示全部媒体，再采集'};
-      if(!images.length&&!video&&[...article.querySelectorAll('[data-testid="sensitiveMediaContainer"]')].some(node=>own(node,article)))return {error:'请先在原帖中显示媒体，再采集'};
+      let highestPhoto=0;
+      for(const link of article.querySelectorAll('a[href*="/photo/"]')){
+        if(own(link,article)&&post(link.href)?.id===target.id)highestPhoto=Math.max(highestPhoto,Number(new URL(link.href).pathname.match(/\/photo\/(\d+)\/?$/)?.[1]||0));
+      }
+      // Video covers may reuse tweetPhoto without linking to a photo slot.
+      const expectedPhotos=Math.max(record.photo_count||0,highestPhoto,video?0:photoSlots.length);
+      if(expectedPhotos>100)return {error:'这条推文超过 100 张图片，未截断保存'};
+      if(record.video_count>1&&record.videos.length!==record.video_count)return fallback('尚未读取到本帖全部视频的播放地址，请显示并播放各段视频后重试','video',{expected_videos:record.video_count,expected_images:Math.max(expectedPhotos,images.length)});
+      const completePhotos=!video&&images.length>0&&expectedPhotos<=images.length;
+      if(expectedPhotos>images.length||(!completePhotos&&[...article.querySelectorAll('[data-testid="sensitiveMediaWarning"]')].some(node=>own(node,article))))return fallback('请先在原帖中显示全部媒体，再采集','media',{expected_images:expectedPhotos,...(video?{expected_videos:record.video_count||1}:{})});
+      if(!images.length&&!video&&[...article.querySelectorAll('[data-testid="sensitiveMediaContainer"]')].some(node=>own(node,article)))return fallback('请先在原帖中显示媒体，再采集','media');
       const user=[...article.querySelectorAll('[data-testid="User-Name"]')].find(node=>own(node,article));
       const lines=(user?.innerText||user?.textContent||'').split('\n').map(s=>s.trim()).filter(Boolean);
       const screen_name=lines.join(' ').match(/@([\w]+)/)?.[1]||new URL(target.url).pathname.split('/')[1];
       video ||= video_urls.length>0;
       if(!text&&!images.length&&!video)return null;
       for(const player of players){const value=player.currentSrc||player.src;try{const u=new URL(value);if(u.protocol==='https:'&&u.hostname==='video.twimg.com'&&/\.mp4$/i.test(u.pathname)&&!video_urls.includes(u.href))video_urls.push(u.href);}catch{}}
-      if(video&&!video_urls.length)return {error:'尚未读取到这条推文的视频地址，请在原帖播放视频后重试采集'};
-      if(!images.length&&!video)return {error:'没有读取到这条推文的图片或视频，请显示全部媒体后重试'};
+      if(video&&!video_urls.length)return fallback('尚未读取到这条推文的视频地址，请在原帖播放视频后重试','video',{expected_videos:record.video_count||1,expected_images:expectedPhotos});
+      if(!images.length&&!video)return fallback('没有读取到这条推文的图片或视频，请显示全部媒体后重试','media');
       return {id:target.id,text,images,author:{name:lines.find(s=>!s.startsWith('@'))||'',screen_name},video,...(video_urls.length?{video_urls:video_urls.slice(0,16)}:{}),...(record.videos?.length?{videos:record.videos}:{})};
     }
     return null;

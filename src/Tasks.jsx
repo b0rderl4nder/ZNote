@@ -6,6 +6,7 @@ import {api,send,bytes,uploadFile} from './api.js';
 import {Dialog} from './ui.jsx';
 import {HelpHint} from './HelpHint.jsx';
 import './tasks.css';
+import {captureHistoryReader} from '../shared/capture-history.js';
 const Context=createContext(null),live=s=>['ready','queued','running','saving'].includes(s);
 export const useTaskStore=()=>useContext(Context);
 export const useTaskSnapshot=()=>{const store=useTaskStore();return useSyncExternalStore(store.subscribe,store.getSnapshot)};
@@ -13,11 +14,27 @@ export function TaskProvider({children}){
   const [store]=useState(()=>new TaskStore());
   useEffect(()=>{
     let disposed=false,timer,controller,inflight=false;
+    const history=captureHistoryReader();
     const poll=async()=>{
       clearTimeout(timer);if(disposed||document.hidden||inflight)return;inflight=true;controller=new AbortController();
-      const results=await Promise.allSettled([api('/api/imports',{signal:controller.signal}),api('/api/backups',{signal:controller.signal}),api('/api/export-jobs',{signal:controller.signal}),api('/api/captures',{signal:controller.signal})]);
-      if(!disposed)store.setRemote({captures:results[3].status==='fulfilled'?results[3].value.jobs:store.remote.captures,downloadError:[results[0],results[3]].some(r=>r.status==='rejected')?'下载记录未能更新，已保留上次结果；请刷新重试':null,imports:results[0].status==='fulfilled'?results[0].value.jobs:store.remote.imports,backup:results[1].status==='fulfilled'?results[1].value:store.remote.backup,exports:results[2].status==='fulfilled'?results[2].value.jobs:store.remote.exports,error:results.some(r=>r.status==='rejected')?'部分服务器状态未能更新，可刷新重试；下方保留上次结果':null});
-      inflight=false;if(!disposed)timer=setTimeout(poll,store.remote.error||store.remote.downloadError?15000:store.watchers||store.remote.backup?.busy||[...store.remote.imports,...store.remote.exports,...store.remote.captures].some(j=>live(j.status))?2500:30000);
+      const inboxPath='/api/captures/inbox'+(store.watchers?'?refresh=true':'');
+      const captureHistory=Boolean(store.watchers);
+      const request=path=>api(path,{signal:controller.signal});
+      const [imports,backup,exports,captures,inbox]=await Promise.allSettled(
+        [request('/api/imports'),request('/api/backups'),request('/api/export-jobs'),
+          captureHistory?history(request):request('/api/captures'),request(inboxPath)]
+      );
+      if(!disposed)store.setRemote({
+        captures:captures.status==='fulfilled'?captures.value.jobs:store.remote.captures,
+        captureHistory:captures.status==='fulfilled'?captureHistory:store.remote.captureHistory,
+        imports:imports.status==='fulfilled'?imports.value.jobs:store.remote.imports,
+        backup:backup.status==='fulfilled'?backup.value:store.remote.backup,
+        exports:exports.status==='fulfilled'?exports.value.jobs:store.remote.exports,
+        inbox:inbox.status==='fulfilled'?inbox.value:store.remote.inbox?{...store.remote.inbox,status:'stale'}:null,
+        downloadError:[imports,captures].some(r=>r.status==='rejected')?'下载记录未能更新，已保留上次结果；请刷新重试':null,
+        error:[imports,backup,exports,captures].some(r=>r.status==='rejected')?'部分服务器状态未能更新，可刷新重试；下方保留上次结果':null,
+      });
+      inflight=false;if(!disposed)timer=setTimeout(poll,store.remote.error||store.remote.downloadError?15000:store.watchers||store.liveWatchers||store.remote.backup?.busy||[...store.remote.imports,...store.remote.exports,...store.remote.captures].some(j=>live(j.status))?2500:30000);
     };
     store.refreshRemote=poll;const wake=()=>{if(!document.hidden)void poll();else clearTimeout(timer)};
     const warn=e=>{if(store.getSnapshot().jobs.some(j=>j.status==='queued'||j.status==='running'&&j.type!=='backup')){e.preventDefault();e.returnValue='';}};
@@ -51,7 +68,7 @@ export function TaskCenter({collection,collections,onClose,onOpen,onImports,onBa
   const all=[...local,...imports,...captures,...exports,...backups].filter(j=>(scope==='all'||j.global||(j.collection_id||'unfiled')===scope)&&(filter==='all'||filter==='active'&&live(j.status)||filter==='failed'&&downloadFailed(j))).sort((a,b)=>Number(live(b.status))-Number(live(a.status))||new Date(b.created_at)-new Date(a.created_at));
   const currentPage=Math.min(page,Math.max(0,Math.ceil(all.length/40)-1)),visible=all.slice(currentPage*40,currentPage*40+40);
   const act=async(id,fn)=>{setBusy(id);setError('');try{await fn();store.refreshRemote();}catch(e){setError(e.message);}finally{setBusy('');}};
-  return <Dialog title="任务中心" className="task-dialog" onClose={onClose}><div className="task-toolbar"><select aria-label="任务知识库" value={scope} onChange={e=>{setScope(e.target.value);setPage(0)}}><option value="all">全部知识库</option><option value="unfiled">未分类</option>{collections.map(c=><option key={c.id} value={c.id}>{c.display_name || c.name}</option>)}</select><select aria-label="任务状态" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}><option value="all">全部状态</option><option value="active">进行中</option><option value="failed">需要处理</option></select><button aria-label="刷新任务" onClick={()=>store.refreshRemote()}><RefreshCw size={16}/></button><HelpHint label="任务保存范围">上传在本页面执行，关闭弹窗可继续，刷新网页需重新选择原文件。导出由浏览器直接接收，完成、暂停或取消请同时查看浏览器下载列表。作品采集记录保存在服务器；视频导入和导出记录重启后清空，已保存的文件保留。导出未开始时可点击开始下载；多文件下载可能需要浏览器允许。备份作用于全部知识库。</HelpHint></div>
+  return <Dialog title="任务中心" className="task-dialog" onClose={onClose}><div className="task-toolbar"><select aria-label="任务知识库" value={scope} onChange={e=>{setScope(e.target.value);setPage(0)}}><option value="all">全部知识库</option><option value="unfiled">未分类</option>{collections.map(c=><option key={c.id} value={c.id}>{c.display_name || c.name}</option>)}</select><select aria-label="任务状态" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}><option value="all">全部状态</option><option value="active">进行中</option><option value="failed">需要处理</option></select><button aria-label="刷新任务" onClick={()=>store.refreshRemote()}><RefreshCw size={16}/></button><HelpHint label="任务保存范围">上传在本页面执行，关闭弹窗可继续，刷新网页需重新选择原文件。导出由浏览器直接接收，完成、暂停或取消请同时查看浏览器下载列表。作品采集和视频下载记录保存在服务器，可在「最近下载」查看更早的历史。导出记录在服务重启后清空，已保存的文件保留。导出未开始时可点击开始下载；多文件下载可能需要浏览器允许。备份作用于全部知识库。</HelpHint></div>
     {(error||remote.error)&&<p className="error task-error" role="alert">{error||remote.error}</p>}
     {remote.backup?.busy&&!jobs.some(j=>j.type==='backup'&&live(j.status))&&<p className="task-server-status" role="status"><Loader2 size={16} className="spin"/>服务器正在备份或校验恢复，完成后可查看结果。</p>}
     {remote.backup?.last_error&&<p className="error task-error">最近备份：{remote.backup.last_error}</p>}

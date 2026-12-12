@@ -12,7 +12,8 @@ import { createApp } from '../server/app.js';
 test('backup schedule, retention, validated preview, complete restore, rollback and restart', async t => {
   const dir = await mkdtemp(resolve('artifacts/backups-api-'));
   let clock = Date.now();
-  let runtime = createApp({ dataDir: dir, backupOptions: { now: () => clock } });
+  let runtime = createApp({ dataDir: dir, backupOptions: { now: () => clock },
+    captureOptions:{page:async()=>{throw Object.assign(Error('offline fixture'),{status:422});}} });
   let server = runtime.app.listen(0, '127.0.0.1'); await new Promise(r => server.once('listening', r));
   let base = `http://127.0.0.1:${server.address().port}`, cookie;
   const request = (path, method = 'GET', data) => fetch(base + path, { method, headers: { Cookie: cookie || '', ...(data ? { 'content-type': 'application/json' } : {}) }, body: data ? JSON.stringify(data) : undefined });
@@ -26,6 +27,9 @@ test('backup schedule, retention, validated preview, complete restore, rollback 
   const form = new FormData(); form.set('file', new Blob([original]), '原图.png'); form.set('collection_id', collection.id);
   const image = await (await fetch(base + '/api/assets', { method: 'POST', headers: { Cookie: cookie }, body: form })).json();
   const note = await json('/api/items', 'POST', { title: '备份中的标题', collection_id: collection.id, content: `![原图](${image.url})`, tags: ['标签一', '标签二'] });
+  const legacy={id:crypto.randomUUID(),created_at:new Date().toISOString(),status:'failed',
+    source_url:'https://example.test/backup',input:{text:'https://example.test/backup',collection_id:collection.id,tags:[]}};
+  runtime.db.prepare("INSERT INTO settings VALUES('mobile_captures_v1',?)").run(JSON.stringify([legacy]));
   let snapshot;
   await t.test('automatic tick persists success, honors interval and keeps multiple versions', async () => {
     await json('/api/backups/policy', 'PATCH', { enabled: true, interval_hours: 1, keep: 2 });
@@ -63,6 +67,10 @@ test('backup schedule, retention, validated preview, complete restore, rollback 
     assert.equal(restored.restored, true); assert.ok((await runtime.backups.list()).some(entry => entry.id === restored.safety_backup && entry.stored_bytes > 0));
     assert.equal((await request('/api/items')).status, 401);
     await login();
+    assert.equal(runtime.captures.get(legacy.id).status,'failed');
+    assert.equal(runtime.captures.retry(legacy.id).id,legacy.id);
+    await assert.rejects(runtime.captures.wait(legacy.id,AbortSignal.timeout(3000)),/offline fixture/);
+    assert.equal(runtime.captures.list({history:true}).filter(row=>row.id===legacy.id).length,1);
     assert.equal((await json('/api/items')).total, 2);
     assert.equal((await json('/api/items/' + note.id)).title, note.title);
     assert.deepEqual(Buffer.from(await (await request(image.url)).arrayBuffer()), original);

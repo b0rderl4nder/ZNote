@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { copyFile, readFile, readdir, writeFile, mkdir } from "node:fs/promises";
 await mkdir('addons/browser/clipper/ui', {recursive:true});
 await copyFile('shared/remote-image.js','addons/browser/clipper/remote-image.js');
+await copyFile('shared/capture-history.js','addons/browser/clipper/capture-history.js');
 for(const file of ['panel.js','panel.css'])await copyFile('addons/browser/common/'+file,'addons/browser/clipper/ui/'+file);
 await copyFile('addons/browser/common/help.js','addons/browser/clipper/help.js');
 await build({
@@ -35,6 +36,8 @@ for (const [src, dest] of [
 await copyFile('shared/video-details.js','addons/browser/clipper/video-details.js');
 await copyFile('shared/gallery-group.js','addons/browser/clipper/gallery-group.js');
 await copyFile('shared/youtube.js','addons/browser/clipper/youtube-url.js');
+await build({stdin:{contents:"export { captureSourceKey } from './source-identity.js';",resolveDir:'shared'},
+  bundle:true,format:'esm',platform:'browser',target:'chrome120',outfile:'addons/browser/clipper/vendor/capture-source.js'});
 await build({entryPoints:['addons/browser/clipper/youtube-page-source.js'],bundle:true,format:'iife',platform:'browser',target:'chrome120',
   outfile:'addons/browser/clipper/vendor/youtube-page.js',minify:true,legalComments:'eof'});
 await build({entryPoints:['addons/browser/clipper/youtube-sabr-source.js'],bundle:true,format:'esm',platform:'browser',target:'chrome120',

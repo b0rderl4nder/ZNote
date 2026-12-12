@@ -13,7 +13,7 @@ import { TypedItems } from './TypedItems.jsx';
 import { PageLoader, readAutoPages, saveAutoPages } from './PageLoader.jsx';
 import { ReadingProgress, useReadingProgress } from './ReadingProgress.jsx';
 import { VideoHistory } from './VideoProgress.jsx';
-import { extendPageWindow } from './page-window.js';
+import { PAGE_SIZE, WINDOW_LIMIT, extendPageWindow, hasCollectionCursor, isPageConflict, recoverPageWindow, recoverScrollAnchor } from './page-window.js';
 import { changeSelection, collectSelection, resolveSelectionCards } from './selection.js';
 import { GroupSelectionDialog } from './GroupSelectionDialog.jsx';
 import { SelectionBar } from './SelectionBar.jsx';
@@ -114,6 +114,7 @@ export default function Workspace({
     [loading, setLoading] = useState(false),
     [loadError, setLoadError] = useState(""),
     [revision, setRevision] = useState(0);
+  const initialCatalogue = useRef(false);
   const [sort, setSort] = useState("updated"),
     [direction,setDirection]=useState('desc'),
     [typeGrouping,setTypeGrouping]=useState(false),
@@ -150,6 +151,7 @@ export default function Workspace({
   const [groupPicker,setGroupPicker]=useState(null);
   const [selectionProgress, setSelectionProgress] = useState(null), [knownGroups, setKnownGroups] = useState({});
   const selectionRequest = useRef(null);
+  const leadingCovers = useMemo(() => new Set(items.slice(0,4).map(item=>item.id)), [items]);
   const itemById = useMemo(() => new Map(items.map(item => [item.id, item])), [items]);
   const selectedIds = useMemo(() => new Set(selection), [selection]);
   const selectedGroups = useMemo(() => new Set(Object.entries(knownGroups).filter(([,ids])=>ids.length&&ids.every(id=>selectedIds.has(id))).map(([key])=>key)),[knownGroups,selectedIds]);
@@ -184,9 +186,43 @@ export default function Workspace({
     }
     recordUndo(result); refresh();
   };
-  const taskRefresh=useRef();taskRefresh.current=()=>refresh();
+  const favoriteStatsRequest=useRef(0);
+  function applyFavorite(result) {
+    recordUndo(result);
+    const changes=new Map(result.items.map(row=>[row.id,{favorite:row.favorite,version:row.version}]));
+    const patch=row=>row&&changes.has(row.id)?{...row,...changes.get(row.id)}:row;
+    const visible=row=>view!=='favorites'||!changes.has(row.id)||changes.get(row.id).favorite;
+    const removed=items.filter(row=>!visible(row)).length;
+    setItems(rows=>rows.filter(visible).map(patch));
+    if(removed)setTotal(n=>Math.max(0,n-removed));
+    setSelectionRows(rows=>Object.fromEntries(Object.entries(rows).map(([id,row])=>[id,patch(row)])));
+    if(view==='favorites')setSelection(ids=>ids.filter(id=>visible({id})));
+    setSelected(patch);
+    setGallery(rows=>rows?.map(patch)??rows);
+    const request=++favoriteStatsRequest.current;
+    api('/api/stats?collection='+encodeURIComponent(collection||'unfiled')).then(next=>{
+      if(request===favoriteStatsRequest.current)setStats(next);
+    }).catch(()=>{});
+  }
+  const taskRefresh=useRef();taskRefresh.current=(scopes)=>{
+    if(scopes && view!=='home'){
+      if(!scopes.has(collection||'unfiled'))return;
+      if(selecting || selected || pagingRequest.current || pageOffset>0 || items.length>PAGE_SIZE || window.scrollY>window.innerHeight*.8){
+        setUpdatesAvailable(true);return;
+      }
+    }
+    refresh();
+  };
   useEffect(()=>{const reload=()=>taskRefresh.current?.();window.addEventListener('znote:refresh',reload);return()=>window.removeEventListener('znote:refresh',reload);},[]);
-  useEffect(()=>{let last=taskStore.getSnapshot().changes,timer;const unsubscribe=taskStore.subscribe(()=>{const current=taskStore.getSnapshot().changes;if(last!==current){last=current;clearTimeout(timer);timer=setTimeout(()=>taskRefresh.current(),500);}});return()=>{unsubscribe();clearTimeout(timer)}},[taskStore]);
+  useEffect(()=>{
+    let last=taskStore.getSnapshot().changes,timer;const scopes=new Set();
+    const unsubscribe=taskStore.subscribe(()=>{
+      const snapshot=taskStore.getSnapshot();if(last===snapshot.changes)return;
+      last=snapshot.changes;for(const scope of snapshot.changedCollections)scopes.add(scope);
+      clearTimeout(timer);timer=setTimeout(()=>{taskRefresh.current(scopes);scopes.clear();},500);
+    });
+    return()=>{unsubscribe();clearTimeout(timer)};
+  },[taskStore]);
   const [pageOffset, setPageOffset] = useState(0), [paging, setPaging] = useState(false);
   const [autoPages, setAutoPages] = useState(readAutoPages), [pageError, setPageError] = useState(null);
   const [resumeBrowse, setResumeBrowse] = useState(null);
@@ -195,7 +231,7 @@ export default function Workspace({
   const [updatesAvailable, setUpdatesAvailable] = useState(false);
   const pagingRequest = useRef(null), restoreAnchor = useRef(null), pendingBrowse = useRef(null);
   const selectionAnchor = useRef(null), browsing = useRef(null), previousParams = useRef(null);
-  const eventCursor = useRef(0);
+  const eventCursor = useRef(0), collectionCursor = useRef(null);
   const routeTrail = useRef([]);
   function rememberRoute(nextCollection,nextView) {
     if(collection===nextCollection&&view===nextView)return;
@@ -503,6 +539,7 @@ export default function Workspace({
         if (!active) return;
         setPreferences(prefs);
         setCollections(libs);
+        initialCatalogue.current = true;
         const home = prefs.default_collection_id;
         if (home === "unfiled" || libs.some((c) => c.id === home)) {
           setCollection(home);
@@ -524,7 +561,8 @@ export default function Workspace({
     }
   }, [toast]);
   useEffect(() => {
-    const t = setTimeout(() => setSearch(query), 220);
+    if (!query) { setSearch(''); return; }
+    const t = setTimeout(() => setSearch(query), 150);
     return () => clearTimeout(t);
   }, [query]);
   const params = useCallback(
@@ -535,7 +573,7 @@ export default function Workspace({
         type_group:String(typeGrouping),
         type_order:typeOrder,
         offset: String(offset),
-        limit: "60",
+        limit: String(PAGE_SIZE),
         summary: 'true',
         grouped: view==='trash' ? 'false' : 'true',
       });
@@ -555,6 +593,7 @@ export default function Workspace({
     [sort, direction, typeGrouping, typeOrder, search, collection, selectedTags, tagMode, view],
   );
   async function openItem(item) {
+    void Detail.preload?.().catch(() => {}); // The dialog handles a failed load when opened.
     const current = ++detailGeneration.current;
     let hydrated = false;
     if (item.summary) {
@@ -672,36 +711,22 @@ export default function Workspace({
     const anchor = pendingBrowse.current; pendingBrowse.current = null;
     restoreAnchor.current = anchor || { id: '', top: 0 };
     pagingRequest.current = null; setPaging(false); setPageError(null);
-    const read = path => api(path, { signal: controller.signal });
     setLoading(true);
     setLoadError("");
     if (!keepSelection) { setSelection([]);setSelectionRows({}); selectionAnchor.current = null; }
     else setSelectionRows(Object.fromEntries(chosenItems.map(row => [row.id, row])));
-    Promise.all([
-      view === "home"
-        ? Promise.resolve({ items: [], total: 0 })
-        : read(`/api/items?${signature}${anchor ? '&anchor=' + encodeURIComponent(anchor.id) : ''}`),
-      read(`/api/stats?collection=${encodeURIComponent(collection || 'unfiled')}`),
-      read("/api/collections"),
-    ])
-      .then(([result, stats, libs]) => {
+    const request = view === 'home' ? Promise.resolve({ items: [], total: 0 }) :
+      api(`/api/items?${signature}${anchor ? '&anchor=' + encodeURIComponent(anchor.id) : ''}`, { signal: controller.signal });
+    request
+      .then(result => {
         if (controller.signal.aborted || current !== generation.current) return;
         setItems(result.items);
         setPageOffset(result.offset || 0);
         eventCursor.current = result.event_cursor || 0;
+        collectionCursor.current = result.collection_cursor;
         if (keepSelection) setSelectionRows(previous => Object.fromEntries(Object.entries(previous).map(([id, row]) => [id, result.items.find(item => item.id === id) || row])));
         setUpdatesAvailable(false);
         setTotal(result.total);
-        setStats(stats);
-        setCollections(libs);
-        if (
-          collection &&
-          collection !== "unfiled" &&
-          !libs.some((c) => c.id === collection)
-        ) {
-          setCollection(null);
-          setView("home");
-        }
       })
       .catch((e) => {
         if (!controller.signal.aborted && current === generation.current) setLoadError(e.message);
@@ -712,6 +737,26 @@ export default function Workspace({
     return () => controller.abort();
   }, [ready, view, params, revision]);
   useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const statsRequest = ++favoriteStatsRequest.current;
+    api(`/api/stats?collection=${encodeURIComponent(collection || 'unfiled')}`, options).then(rows => {
+      if (!controller.signal.aborted && statsRequest === favoriteStatsRequest.current) setStats(rows);
+    }).catch(() => {});
+    // Bootstrap already fetched this exact catalogue before enabling the list.
+    if (initialCatalogue.current) initialCatalogue.current = false;
+    else api('/api/collections', options).then(libs => {
+      if (controller.signal.aborted) return;
+      setCollections(libs);
+      if (collection && collection !== 'unfiled' && !libs.some(library => library.id === collection)) {
+        setCollection(null);
+        setView('home');
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [ready, collection, revision]);
+  useEffect(() => {
     // A return from another app must not destroy selection, pagination or an
     // open editor. Offer an explicit refresh instead of replacing the list.
     let checking = false;
@@ -719,7 +764,13 @@ export default function Workspace({
       if (checking || browsing.current?.view === 'home' || browsing.current?.loading) return;
       checking = true;
       const current = generation.current;
-      try { const result = await api('/api/events?latest=true'); if (current === generation.current && result.cursor > eventCursor.current) setUpdatesAvailable(true); }
+      try {
+        const result = await api('/api/events?latest=true&collection='+encodeURIComponent(browsing.current.library || 'unfiled'));
+        if (current !== generation.current) return;
+        const changed = hasCollectionCursor(result.collection_cursor) && hasCollectionCursor(collectionCursor.current)
+          ? result.collection_cursor > collectionCursor.current : result.cursor > eventCursor.current;
+        if (changed) setUpdatesAvailable(true);
+      }
       catch { /* Keep the current working view when the server is unreachable. */ }
       finally { checking = false; }
     };
@@ -781,21 +832,36 @@ export default function Workspace({
   async function loadPage(previous = false, automatic = false) {
     if (pagingRequest.current || loading || query !== search || (previous ? !pageOffset : pageOffset + items.length >= total)) return;
     const focused = document.activeElement?.closest('.item-card')?.dataset.itemId;
-    if (automatic && items.length >= 600 && items.slice(0, 60).some(item => item.id === focused)) return;
+    if (automatic && items.length >= WINDOW_LIMIT && items.slice(0, PAGE_SIZE).some(item => item.id === focused)) return;
     const current = generation.current, request = Symbol('page');
     pagingRequest.current = request; setPaging(true); setPageError(null);
-    const offset = previous ? Math.max(0, pageOffset - 60) : pageOffset + items.length;
+    const offset = previous ? Math.max(0, pageOffset - PAGE_SIZE) : pageOffset + items.length;
+    const signal = listRequest.current?.signal;
+    const read = (at, { cursor, collectionCursor: scopeCursor, anchor } = {}) => {
+      const p = new URLSearchParams(params(at));
+      if (cursor !== undefined) p.set('cursor', String(cursor));
+      if (hasCollectionCursor(scopeCursor)) p.set('collection_cursor', String(scopeCursor));
+      if (anchor) p.set('anchor', anchor);
+      return api('/api/items?'+p, { signal });
+    };
     try {
-      const result = await api(`/api/items?${params(offset)}&cursor=${eventCursor.current}`, { signal: listRequest.current?.signal });
+      let next;
+      try {
+        const page = await read(offset, { cursor: eventCursor.current, collectionCursor: collectionCursor.current });
+        next = { ...extendPageWindow(items, pageOffset, page, previous), total: page.total,
+          cursor: page.event_cursor, collectionCursor: page.collection_cursor };
+      } catch (error) {
+        if (!isPageConflict(error) || current !== generation.current || pagingRequest.current !== request) throw error;
+        next = await recoverPageWindow({ items, offset: pageOffset, previous, anchorId: captureAnchor()?.id, read });
+      }
       if (current !== generation.current || pagingRequest.current !== request) return;
-      const window = extendPageWindow(items, pageOffset, result, previous);
       // Preserve the visible card even when the browser would otherwise anchor
       // to the footer and pull it downward, continuously triggering more pages.
-      restoreAnchor.current = captureAnchor();
+      restoreAnchor.current = recoverScrollAnchor(captureAnchor(), items, next.items);
       setSelectionRows(Object.fromEntries(selectedRowsRef.current.map(row => [row.id, row])));
-      setPageOffset(window.offset); setItems(window.items);
-      setTotal(result.total);
-    } catch (e) { if (current === generation.current && e.name !== 'AbortError') { const changed = e.status === 409 || e.message.includes('分页已变化'); setPageError({ message: e.message, previous, changed }); if (changed) setUpdatesAvailable(true); } }
+      eventCursor.current = next.cursor; collectionCursor.current = next.collectionCursor;
+      setPageOffset(next.offset); setItems(next.items); setTotal(next.total); setUpdatesAvailable(false);
+    } catch (e) { if (current === generation.current && e.name !== 'AbortError') { const changed = isPageConflict(e); setPageError({ message: changed ? '内容仍在更新，已保留当前位置' : e.message, previous, changed }); if (changed) setUpdatesAvailable(true); } }
     finally { if (pagingRequest.current === request) { pagingRequest.current = null; setPaging(false); } }
   }
   async function uploadFiles(files, insertInNote, targetCollection) {
@@ -811,7 +877,6 @@ export default function Workspace({
       }
     }
     setUploading("");
-    refresh();
     if (results.length) insertInNote?.(results);
     notify(
       failures.length
@@ -875,7 +940,7 @@ export default function Workspace({
     try {
       const result=await toggleDefaultFavorite(send,item,item.collection_id);
       if(scope!==generation.current){recordUndo(result);return;}
-      saved(result);
+      applyFavorite(result);
       const fresh=result.items.find(row=>row.id===item.id);
       notify(fresh?.favorite?'已收藏':'已取消收藏',result.undo);
       setSelected(current=>current?.id===item.id&&fresh?{...current,favorite:fresh.favorite,version:fresh.version}:current);
@@ -927,10 +992,11 @@ export default function Workspace({
     setBatchBusy(true);
     try {
       if(chosenItems.length!==selection.length)throw Error('选择内容已变化，请重新选择');
+      const scope=generation.current;
       const value=!chosenItems.every(row=>row.favorite);
       const result=await send('/api/items/batch-organize',{items:chosenItems.map(({id,version})=>({id,version})),favorite:value,undo:true});
-      if(browsing.current.library===collection&&browsing.current.view===view)saved(result);
-      else {recordUndo(result);refresh();}
+      if(scope===generation.current)applyFavorite(result);
+      else recordUndo(result);
       notify(`${value?'已收藏':'已取消收藏'} ${chosenItems.length} 项内容`,result.undo);
     }catch(e){notify(e.message);}finally{setBatchBusy(false);}
   }
@@ -1254,9 +1320,10 @@ export default function Workspace({
                   <input
                     ref={searchInput}
                     aria-label="搜索内容"
-                    placeholder="搜索标题、正文或标签…"
+                    placeholder="搜索标题、正文、标签或来源链接…"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) setSearch(query); }}
                   />
                   {query ? (
                     <IconButton label="清空搜索" onClick={() => setQuery("")}>
@@ -1417,14 +1484,14 @@ export default function Workspace({
                             <img
                               src={item.thumbnail_url}
                               alt={item.title}
-                              loading="lazy"
+                              loading="lazy" fetchPriority={leadingCovers.has(item.id) ? "high" : "auto"}
                               decoding="async"
                             />
                           ) : item.kind === 'video' ? (
-                            <div className="video-card-preview">{item.thumbnail_url&&<img className="video-cover" src={item.thumbnail_url} alt="视频首帧" loading="lazy" decoding="async" onError={e=>{e.currentTarget.hidden=true}}/>}<Film size={42} /><strong>点击预览视频</strong><small>{item.video_codec || 'VIDEO'} · {item.duration ? `${Math.round(item.duration)} 秒` : '原文件'}</small></div>
+                            <div className="video-card-preview">{item.thumbnail_url&&<img className="video-cover" src={item.thumbnail_url} alt="视频首帧" loading="lazy" fetchPriority={leadingCovers.has(item.id) ? "high" : "auto"} decoding="async" onError={e=>{e.currentTarget.hidden=true}}/>}<Film size={42} /><strong>点击预览视频</strong><small>{item.video_codec || 'VIDEO'} · {item.duration ? `${Math.round(item.duration)} 秒` : '原文件'}</small></div>
                           ) : (
                             <>
-                              {item.thumbnail_url&&<img className="note-cover" src={item.thumbnail_url} alt={`${item.title} · 正文封面`} loading="lazy" decoding="async" onError={e=>{e.currentTarget.hidden=true}}/>}
+                              {item.thumbnail_url&&<img className="note-cover" src={item.thumbnail_url} alt={`${item.title} · 正文封面`} loading="lazy" fetchPriority={leadingCovers.has(item.id) ? "high" : "auto"} decoding="async" onError={e=>{e.currentTarget.hidden=true}}/>}
                               <span className="note-type">
                                 <FileText size={15} /> MARKDOWN
                               </span>
@@ -1491,7 +1558,7 @@ export default function Workspace({
                         ) : null}
                       </div>
                       {view!=="trash" && (
-                          <IconButton className="icon-button card-favorite-button"
+                          <IconButton className="icon-button card-favorite-button" aria-pressed={Boolean(item.favorite)}
                             disabled={batchBusy||groupSelecting||!!selectionProgress}
                             label={
                               `${item.favorite?'取消收藏':'收藏'} ${item.title}`
@@ -1511,7 +1578,7 @@ export default function Workspace({
                 </>
               )}
               {!!items.length && !loading && <div className="browse-pagination" data-window-size={items.length} data-window-offset={pageOffset}>
-                <div className="browse-pagination-meta"><span>显示 {pageOffset + 1}–{pageOffset + items.length} / {total} 项</span><label><input type="checkbox" checked={autoPages} onChange={e => { setAutoPages(e.target.checked); saveAutoPages(e.target.checked); }}/>滚动自动加载</label><HelpHint label="连续浏览">列表只保留附近 300 项摘要，向前可加载之前的内容；已选内容保留。打开详情再读取完整正文。网络失败或内容更新时暂停加载。</HelpHint></div>
+                <div className="browse-pagination-meta"><span>显示 {pageOffset + 1}–{pageOffset + items.length} / {total} 项</span><label><input type="checkbox" checked={autoPages} onChange={e => { setAutoPages(e.target.checked); saveAutoPages(e.target.checked); }}/>滚动自动加载</label><HelpHint label="连续浏览">列表只保留附近 300 项摘要，向前可加载之前的内容。更新后会尝试从当前位置接着浏览，已选内容保留。网络失败时可重试。</HelpHint></div>
                 {pageError ? <div className="browse-page-error" role="status"><span>{pageError.message}</span><button onClick={() => pageError.changed ? refresh() : loadPage(pageError.previous)}>{pageError.changed ? '刷新内容' : '重试加载'}</button></div> : pageOffset + items.length < total ? <PageLoader automatic={autoPages && !selected && !settings && !collectionModal && !mobile && !uploadBatch && !exporting && !importing && !organizing && !groupOrganizing && !batchTags && !purging && !savedViewEditor && !draftsOpen && !undoOpen && !readingOpen && !tasksOpen} disabled={paging || query !== search} onLoad={automatic => loadPage(false, automatic)}>{paging ? '正在加载…' : '加载更多内容'}</PageLoader> : <span className="muted">已到末尾</span>}
               </div>}
             </>
@@ -1571,7 +1638,7 @@ export default function Workspace({
         </div>
       )}
       <UndoCenter receipt={undoReceipt} open={undoOpen} onClose={() => setUndoOpen(false)} onDismiss={() => setUndoReceipt(null)} blocked={!!selected || batchBusy || organizing || groupOrganizing || !!savedViewEditor || draftsOpen || readingOpen || tasksOpen || batchTags || !!purging} onUndone={action => { setSelection([]); setSelectionRows({}); refresh(); setUndoReceipt(null); notify('已撤销'+action.label); }}/>
-      {tasksOpen==='downloads'&&<RecentDownloads collection={actualCollection} collections={collections} onClose={()=>setTasksOpen(false)} onOpen={async id=>{try{const item=await api('/api/items/'+id);if(item.deleted_at)throw Error('内容已在回收站');if(item.collection_id!==actualCollection)chooseCollection(item.collection_id||'unfiled');setTasksOpen(false);await openItem(item);}catch(e){notify(e.message)}}}/>}
+      {tasksOpen==='downloads'&&<RecentDownloads collections={collections} onClose={()=>setTasksOpen(false)} onOpen={async id=>{try{const item=await api('/api/items/'+id);if(item.deleted_at)throw Error('内容已在回收站');if(item.collection_id!==actualCollection)chooseCollection(item.collection_id||'unfiled');setTasksOpen(false);await openItem(item);}catch(e){notify(e.message)}}}/>}
       {tasksOpen===true&&<TaskCenter collection={actualCollection} collections={collections} onClose={()=>setTasksOpen(false)} onImports={()=>{setTasksOpen(false);setImporting(true)}} onBackup={()=>{setTasksOpen(false);setSettings(true)}} onOpen={async id=>{try{const item=await api('/api/items/'+id);if(item.deleted_at)throw Error('内容已在回收站');if(item.collection_id!==actualCollection)chooseCollection(item.collection_id||'unfiled');setTasksOpen(false);await openItem(item);}catch(e){notify(e.message)}}}/>}
       {savedViewEditor && <React.Suspense fallback={null}><SavedViewDialog initial={savedViewEditor.row} current={savedViewEditor.current} library={savedViewEditor.library} libraryName={collections.find(c => c.id === savedViewEditor.library)?.name || '未分类'} onClose={() => setSavedViewEditor(null)} onChanged={(_row, message) => { savedViews.reload(); notify(message); }}/></React.Suspense>}
       {draftsOpen && <DraftsDialog library={actualCollection} collections={collections} onClose={() => setDraftsOpen(false)} onOpen={async draft => {
@@ -1629,7 +1696,13 @@ export default function Workspace({
       )}
       {purging&&<TrashDialog {...purging} onClose={()=>setPurging(null)} onDone={result=>{setPurging(null);setSelection([]);refresh();notify('已永久删除 '+result.count+' 项'+(result.pending_files?'，部分原文件等待自动释放':''));}}/>}
       {groupPicker&&<GroupSelectionDialog group={groupPicker} selected={selectedIds} onClose={()=>setGroupPicker(null)} onApply={ids=>{const next=changeSelection(changeSelection(selection,groupPicker.rows.map(row=>row.id),'remove'),ids,'add');setSelectionRows(previous=>({...previous,...Object.fromEntries(groupPicker.rows.map(row=>[row.id,row]))}));setSelection(next);setGroupPicker(null);}} onDetach={detachFromGroup} onDetached={()=>setGroupPicker(null)}/>}
-      {organizing && <OrganizeDialog items={chosenItems} collections={collections} onClose={() => setOrganizing(false)} onDone={result => { saved(result); notify('已完成批量整理',result?.undo); }} />}
+      {organizing && <OrganizeDialog items={chosenItems} collections={collections} onClose={() => setOrganizing(false)} onDone={result => {
+        saved(result);
+        const summary=[`已整理 ${result.moved_count ?? result.items.length} 项`];
+        if(result.merged_count)summary.push(`合并 ${result.merged_count} 项`);
+        if(result.skipped_count)summary.push(`${result.skipped_count} 项留在原库`);
+        notify(summary.join('，'),result.undo);
+      }} />}
       {groupOrganizing && <React.Suspense fallback={null}><GroupOrganizeDialog items={chosenItems} kind={groupKind||'image'} library={actualCollection} onClose={() => setGroupOrganizing(false)} onDone={result => { const label=groupKind==='video'?'个视频':'张图片'; setSelecting(false); setSelection([]); setSelectionRows({}); saved(result); notify(`已整理 ${result.changed_count} ${label}${result.copied_count ? `，其中 ${result.copied_count} 张共享笔记原图` : ''}`,result.undo); }}/></React.Suspense>}
       {settings && (
         <SettingsPanel
@@ -1691,11 +1764,10 @@ export default function Workspace({
           files={uploadBatch}
           collections={collections}
           currentCollection={actualCollection}          onClose={() => { setUploadBatch(null); setUploadKind('image'); }}
-          onComplete={refresh}
           onOrganize={uploaded => { setUploadBatch(null); setGallery(uploaded); setSelected(uploaded[0]); }}
         />
       )}
-      {importing && <ImportsDialog collections={collections} currentCollection={actualCollection} onClose={() => setImporting(false)} onComplete={refresh} onOpen={async id => { try { const item = await api('/api/items/' + id); setImporting(false); await openItem(item); } catch (e) { notify(e.message); } }} />}
+      {importing && <ImportsDialog collections={collections} currentCollection={actualCollection} onClose={() => setImporting(false)} onOpen={async id => { try { const item = await api('/api/items/' + id); setImporting(false); await openItem(item); } catch (e) { notify(e.message); } }} />}
       {exporting && (
         <ExportDialog
           collections={collections}

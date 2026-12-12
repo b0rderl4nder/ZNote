@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 // Read-only real-provider check. Faults affect only these resolver instances,
 // never the OS, proxy, existing service or a user's capture queue.
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ try{
   const start=Date.now(),addresses=await resolveHost('www.iesdouyin.com',{signal:AbortSignal.timeout(15000)});assert.ok(addresses.length);assert.equal(events.at(-1).resolver,chosen);assert.equal(events.at(-1).code,'OK');proof.providers.push({chosen,events,addresses,ms:Date.now()-start});console.log(JSON.stringify({provider:chosen,recovered:true,ms:Date.now()-start}));
  }
  const ids=process.argv.filter(s=>s.startsWith('--source-job=')).map(s=>s.slice(13));
- if(ids.length){const db=new DatabaseSync('data/znote.sqlite',{readOnly:true});let jobs;try{jobs=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get().value);}finally{db.close()}
+ if(ids.length){const db=new DatabaseSync('data/znote.sqlite',{readOnly:true});let jobs;try{jobs=captureRecords(db);}finally{db.close()}
   for(const id of ids){const job=jobs.find(j=>j.id===id);assert.ok(job&&job.status==='failed');const events=[],resolveHost=createCaptureHostResolver({lookup:fail,pause:async()=>{},report:e=>events.push(e)}),read=createCaptureDocumentFetcher({resolveHost});
    const start=Date.now();try{const resource=await read(job.source_url,AbortSignal.timeout(30000));let plan=extractCapturePage(resource.buffer.toString('utf8'),resource.url);if(douyinWork(resource.url)&&!hasCaptureResources(plan))plan=await renderDouyinCapture(resource.url,AbortSignal.timeout(35000));assert.ok(hasCaptureResources(plan));const row={id,dnsRecovered:true,events,kind:plan.kind,title:plan.title,images:plan.images?.length||0,videoCandidates:plan.video_urls?.length||0,liveVideos:plan.live_videos?.length||0,ms:Date.now()-start};proof.pages.push(row);console.log(JSON.stringify(row));}
    catch(error){const row={id,events,error:error.message,code:error.code,ms:Date.now()-start};proof.pages.push(row);console.log(JSON.stringify(row));}

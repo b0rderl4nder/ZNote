@@ -101,7 +101,24 @@ try {
   await organize.waitFor({ state: 'hidden' });
   assert.equal(runtime.db.prepare('SELECT count(*) n FROM items WHERE favorite=1 AND collection_id=?').get(a.id).n, 4);
   await page.getByRole('button', { name: '退出选择', exact: true }).click(); await loaded();
-  await page.getByRole('textbox', { name: '搜索内容', exact: true }).fill('图片 09');
+  const metadataRequests = [];
+  const watchSearch = request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/stats' || path === '/api/collections') metadataRequests.push(path);
+  };
+  page.on('request', watchSearch);
+  try {
+    const search = page.getByRole('textbox', { name: '搜索内容', exact: true });
+    const results = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === '/api/items' && url.searchParams.get('q') === '图片 09' && response.ok();
+    });
+    await search.fill('图片 09');
+    await search.press('Enter');
+    await results;
+    await loaded();
+    assert.deepEqual(metadataRequests, [], 'A search must not reload library counts or the catalogue');
+  } finally { page.off('request', watchSearch); }
   await page.getByRole('button', { name: '筛选标签：插画', exact: true }).click();
   await page.getByRole('button', { name: '筛选标签：参考', exact: true }).click();
   await page.getByRole('combobox', { name: '标签匹配方式', exact: true }).selectOption('any');

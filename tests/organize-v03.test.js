@@ -76,8 +76,81 @@ test('v0.3 shared originals, independent metadata, atomic organization and reada
     assert.equal(failed.status, 409); assert.equal((await json(`/api/items/${note.id}`)).favorite, false);
     const collision = await request('/api/items/batch-organize', 'POST', { items: [{ id: note.id, version: note.version }, { id: second.id, version: second.version }], collection_id: a.id });
     assert.equal(collision.status, 409); assert.equal((await json(`/api/items/${note.id}`)).version, note.version);
+    const conflict = (await collision.json()).move_conflicts;
+    assert.equal(conflict.skipped_count, 1);
+    assert.equal(conflict.items[0].id, second.id);
+    const movable = await json('/api/items', 'POST', { title: '可移动笔记', collection_id: b.id });
+    const partial = await json('/api/items/batch-organize', 'POST', {
+      items: [movable, second].map(({id, version}) => ({id, version})),
+      collection_id: a.id, skip_conflicts: true, undo: true,
+    });
+    assert.equal(partial.skipped_count, 1);
+    assert.deepEqual(partial.items.map(row => row.id), [movable.id]);
+    assert.equal((await json(`/api/items/${second.id}`)).collection_id, b.id);
+    assert.equal(conflict.items[0].mergeable, true);
+    const merged = await json('/api/items/batch-organize', 'POST', {
+      items: [{id:second.id,version:second.version}], collection_id:a.id, merge_conflicts:true, undo:true,
+    });
+    assert.equal(merged.merged_count,1);
+    assert.equal(merged.skipped_count,0);
+    assert.ok(merged.items[0].deleted_at);
+    const keeper=await json('/api/items/'+first.id);
+    assert.ok(keeper.content.includes('另一份说明'));
+    assert.ok(keeper.tags.includes('独立标签'));
+    await json('/api/undo/'+merged.undo.id,'POST',{});
+    second=await json('/api/items/'+second.id);
+    assert.equal(second.deleted_at,null);
+    assert.ok(!(await json('/api/items/'+first.id)).content.includes('另一份说明'));
     const result = await json('/api/items/batch-organize', 'POST', { items: [{ id: note.id, version: note.version }], collection_id: b.id, favorite: true });
     assert.equal(result.items[0].collection_id, b.id); assert.equal(result.items[0].favorite, true);
+  });
+  await t.test('only complete matching image groups merge, and undo restores the source group', async () => {
+    const left=await json('/api/collections','POST',{name:'图组来源'});
+    const right=await json('/api/collections','POST',{name:'图组目标'});
+    async function addGroup(library,key){
+      const pages=[];
+      for(let index=0;index<2;index++){
+        const form=new FormData();
+        form.set('file',new Blob([original],{type:'image/png'}),'page.png');
+        form.set('source_url','https://example.org/gallery');
+        for(const [name,value] of Object.entries({collection_id:library.id,group_key:key,group_index:index}))form.set(name,String(value));
+        const response=await fetch(base+'/api/assets',{method:'POST',headers:{Cookie:cookie},body:form});
+        assert.ok(response.ok,await response.clone().text());
+        pages.push(await response.json());
+      }
+      return pages;
+    }
+    const source=await addGroup(left,'test:merge-source');
+    const target=await addGroup(right,'test:merge-target');
+    const movePayload=items=>({items:items.map(({id,version})=>({id,version})),collection_id:right.id});
+    const preview=await json('/api/items/batch-organize/preview','POST',movePayload(source));
+    assert.equal(preview.mergeable_count,2);
+    assert.equal(preview.mergeable_group_count,1);
+    assert.equal(preview.movable_count,0);
+    assert.equal(preview.blocked_count,0);
+    assert.equal(preview.reclaimable_bytes,0);
+    assert.equal((await json('/api/items/'+source[0].id)).version,source[0].version);
+    const pluginKey='plugin.library:test:'+left.id;
+    runtime.db.prepare('INSERT INTO settings(key,value) VALUES(?,?)').run(pluginKey,JSON.stringify({data:{refs:[source[0].id]}}));
+    const inUse=await json('/api/items/batch-organize/preview','POST',movePayload(source));
+    assert.equal(inUse.mergeable_count,0);
+    assert.equal(inUse.blocked_count,2);
+    assert.ok(inUse.items.some(item=>item.reason==='来源图片被知识库插件引用'));
+    runtime.db.prepare('DELETE FROM settings WHERE key=?').run(pluginKey);
+    const apply=(items,revision)=>json('/api/items/batch-organize','POST',{...movePayload(items),preview_revision:revision,merge_conflicts:true,undo:true});
+    assert.equal((await apply(source.slice(0,1))).merged_count,0);
+    await json('/api/items/'+target[0].id,'PATCH',{version:target[0].version,content:'新补的目标备注'});
+    const changed=await request('/api/items/batch-organize','POST',{...movePayload(source),preview_revision:preview.revision,merge_conflicts:true,undo:true});
+    assert.equal(changed.status,409);
+    assert.equal((await json('/api/items/'+source[0].id)).deleted_at,null);
+    const latest=(await changed.json()).move_conflicts;
+    assert.notEqual(latest.revision,preview.revision);
+    const merged=await apply(source,latest.revision);
+    assert.equal(merged.merged_count,2);
+    assert.ok(merged.items.every(row=>row.deleted_at));
+    assert.equal((await json('/api/items/'+target[0].id)).group_key,'test:merge-target');
+    await json('/api/undo/'+merged.undo.id,'POST',{});
+    assert.equal((await json('/api/items/'+source[0].id)).deleted_at,null);
   });
   await t.test('readable ZIP retains originals, per-entry tags and relative cross-library note links', async () => {
     const note = await json('/api/items', 'POST', { title: '../参考: (笔记)', collection_id: b.id, tags: ['笔记标签'], content: `![参考](${first.url})` });
@@ -113,6 +186,17 @@ test('v0.3 shared originals, independent metadata, atomic organization and reada
     assert.equal((await json('/api/items?q=uniqueLongPhrase')).total, 0);
     assert.equal((await json('/api/items?q=replacementTerm')).total, 1);
     runtime.db.prepare("INSERT INTO items_search(items_search,rank) VALUES('integrity-check',1)").run();
+  });
+  await t.test('find works by a shared source URL or exact work ID within the current library', async () => {
+    const id='2126987406830440733';
+    const work=await json('/api/items','POST',{title:'配色参考',collection_id:a.id,source_url:'https://x.com/creator/status/'+id});
+    const other=await json('/api/items','POST',{title:'另一个库的配色参考',collection_id:b.id,source_url:'https://x.com/creator/status/'+id});
+    const share='https://mobile.twitter.com/creator/status/'+id+'/photo/2?s=20&token='+'x'.repeat(220);
+    const search=async (value,library=a.id)=>json('/api/items?collection='+library+'&q='+encodeURIComponent(value));
+    assert.deepEqual((await search(share)).items.map(row=>row.id),[work.id]);
+    assert.deepEqual((await search(id,b.id)).items.map(row=>row.id),[other.id]);
+    assert.equal((await search('https://x.com.example.org/creator/status/'+id)).total,0);
+    assert.equal((await search('id:'+id.slice(0,-1))).total,0);
   });
   await t.test('shared storage optimization and restart preserve each original reference', async () => {
     await new Promise(r => server.close(r));

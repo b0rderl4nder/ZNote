@@ -21,11 +21,11 @@ test('comic chapters retain all signed URLs in reading order and exclude navigat
 });
 test('comic parser refuses missing, repeated, invalid and oversized chapters',()=>{
   assert.throws(()=>extractComicChapter(documentFor(0),source),/尚未提供/);
-  assert.throws(()=>extractComicChapter(documentFor(201),source),/200 页/);
+  assert.equal(extractComicChapter(documentFor(201),source).images.length,201);
   assert.throws(()=>extractComicChapter(documentFor(2).replace('/2.webp','/1.webp').replace('page=2','page=1'),source),/缺失或重复/);
   assert.throws(()=>extractComicChapter(documentFor(1).replace('https://cdn.example/1.webp?verify=expires-signature&amp;page=1','javascript:alert(1)'),source),/缺失或重复/);
 });
-for(const count of [1,175,200])test(`comic default group saves ${count} pages, continues failures and resumes without duplicates`,async()=>{
+for(const count of [1,175,205])test(`comic default group saves ${count} pages, continues failures and resumes without duplicates`,async()=>{
   const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
   const plan=extractCapturePage(documentFor(count),source),saved=new Map();let fail=count>1,attempts=0;
   const manager=createCaptureManager({db,dataDir:'unused',validateCollection:()=>{},work:fn=>fn(),exists:id=>saved.get(id),page:async()=>({plan}),image:async()=>Buffer.from('image'),saveImage:async(buffer,item)=>{attempts++;if(fail&&item.group_index===1)throw Error('临时下载失败');saved.set(item.id,item);return item;},saveNote:()=>{throw Error('Unexpected extra note');}});

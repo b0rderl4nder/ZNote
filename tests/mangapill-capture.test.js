@@ -9,5 +9,5 @@ test('Mangapill keeps every lazy page in DOM order as one chapter group, with so
 });
 test('Mangapill rejects incomplete counters, missing images, duplicate URLs and invalid schemes',()=>{
  for(const html of [documentFor(2).replace('page 2/2','page 3/3'),documentFor(2).replace('page 1/2','page 1/3'),documentFor(2).replace(/<picture><img class="js-page"[^>]+><\/picture>/,''),documentFor(2).replace('/2.jpeg?token=signed&amp;page=2','/1.jpeg?token=signed&amp;page=1'),documentFor(1).replace('https://cdn.readdetectiveconan.com/file/mangap/9552/10001000/key/1.jpeg?token=signed&amp;page=1','javascript:alert(1)')])assert.throws(()=>extractComicChapter(html,source),/章节/);
- assert.throws(()=>extractComicChapter('<h1>Verify browser</h1>',source),/完整章节图片/);assert.throws(()=>extractComicChapter(documentFor(201),source),/200 页/);
+ assert.throws(()=>extractComicChapter('<h1>Verify browser</h1>',source),/完整章节图片/);assert.equal(extractComicChapter(documentFor(201),source).images.length,201);
 });

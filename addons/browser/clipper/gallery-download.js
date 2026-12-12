@@ -5,20 +5,51 @@ export function imageFilename(title, index, url, mime) {
   return `ZNote/${clean}/${String(index+1).padStart(3,'0')}.${ext.toLowerCase()}`;
 }
 export async function downloadBlob(blob, filename, signal) {
-  signal.throwIfAborted();
+  signal?.throwIfAborted();
   const url=URL.createObjectURL(blob);
   let id;
   try {
     id=await chrome.downloads.download({url,filename,conflictAction:'uniquify',saveAs:false});
-    await new Promise((resolve,reject)=>{
-      let done=false;
-      const finish=error=>{if(done)return;done=true;clearTimeout(timer);chrome.downloads.onChanged.removeListener(change);signal.removeEventListener('abort',abort);error?reject(error):resolve();};
-      const abort=()=>{chrome.downloads.cancel(id).catch(()=>{});finish(Error('已停止'));};
-      const change=delta=>{if(delta.id!==id)return;if(delta.state?.current==='complete')finish();else if(delta.state?.current==='interrupted')finish(Error(delta.error?.current||'浏览器中断下载'));};
-      const timer=setTimeout(()=>{chrome.downloads.cancel(id).catch(()=>{});finish(Error('下载超时，请重试'));},120000);
-      chrome.downloads.onChanged.addListener(change);signal.addEventListener('abort',abort,{once:true});
-      if(signal.aborted)return abort();
-      chrome.downloads.search({id}).then(items=>{const item=items[0];if(item)change({id,state:{current:item.state},error:{current:item.error}});else finish(Error('下载记录已失效'));},finish);
-    });
+    await waitForDownload(id,signal);
   } finally { URL.revokeObjectURL(url); }
+}
+
+export function waitForDownload(id,signal){
+  // Browser downloads may outlive the page. A slow transfer or a user pause
+  // must never be turned into a cancellation by the extension.
+  return new Promise((resolve,reject)=>{
+    let timer,done=false;
+    function finish(error){
+      if(done)return;
+      done=true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',abort);
+      chrome.downloads.onChanged.removeListener(changed);
+      chrome.downloads.onErased?.removeListener(erased);
+      if(error)reject(error);else resolve({id});
+    }
+    function erased(key){if(key===id)finish(Error('下载记录已移除，请在浏览器下载列表核对文件'));}
+    function state(value,reason){
+      if(value==='complete')finish();
+      if(value==='interrupted')finish(Error(reason==='USER_CANCELED'?'已取消下载':'浏览器下载中断'+(reason?'（'+reason+'）':'')));
+    }
+    function changed(delta){if(delta.id===id)state(delta.state?.current,delta.error?.current);}
+    async function inspect(){
+      try{
+        const [row]=await chrome.downloads.search({id});
+        if(!row)return erased(id);
+        state(row.state,row.error);
+      }catch(error){return finish(error);}
+      if(!done)timer=setTimeout(inspect,30000);
+    }
+    chrome.downloads.onChanged.addListener(changed);
+    chrome.downloads.onErased?.addListener(erased);
+    function abort(){
+      chrome.downloads.cancel(id).catch(()=>{});
+      finish(Error('已停止'));
+    }
+    if(signal?.aborted)return abort();
+    signal?.addEventListener('abort',abort,{once:true});
+    inspect();
+  });
 }

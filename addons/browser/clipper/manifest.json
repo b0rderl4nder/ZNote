@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
   "name": "ZNote · 网页采集",
-  "version": "0.9.57",
+  "version": "0.9.57.11",
   "description": "悬停高清大图、整帖图组与视频嗅探；设置选择下载到本机或保存知识库，页面只显示所选操作。",
   "permissions": [
     "activeTab",
+    "scripting",
     "contextMenus",
     "storage",
+    "alarms",
+    "notifications",
     "webRequest",
     "webNavigation",
     "downloads",
@@ -36,9 +39,15 @@
     },
     {
       "matches": ["https://x.com/*", "https://www.x.com/*", "https://twitter.com/*", "https://www.twitter.com/*", "https://mobile.twitter.com/*"],
-      "js": ["page-tools.js", "x-post-reader.js", "x-post.js"],
+      "js": ["repeat-confirmation.js", "page-tools.js", "x-post-reader.js", "x-post.js"],
       "css": ["x-post.css"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://topfaps.com/*", "https://www.topfaps.com/*"],
+      "js": ["topfaps-hls-capture.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
     },
     {
       "matches": ["https://www.xiaohongshu.com/*"],
@@ -59,6 +68,7 @@
       ],
       "js": [
         "overlay-layer.js",
+        "repeat-confirmation.js",
         "page-tools.js",
         "candidates.js",
         "image-candidates.js",

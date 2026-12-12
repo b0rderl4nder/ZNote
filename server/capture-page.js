@@ -10,11 +10,13 @@ import { gfm } from 'turndown-plugin-gfm';
 import { publicAddress } from './remote-images.js';
 import { captureImageCandidates } from './capture-images.js';
 import { MAX_IMAGE_BYTES } from './image-limits.js';
+import { MAX_CAPTURE_GROUP_IMAGES } from '../shared/capture-limits.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { proxyAgent } from './network-proxy.js';
 import { xPost, extractXPost } from './capture-x.js';
-import { extractComicChapter } from './capture-comic.js';
+import { extractComicChapter, mhjiaChapterPath } from './capture-comic.js';
 import {extractJlijiGallery} from './capture-gallery.js';
-import {ehPolicy} from './capture-eh-policy.js';
+import {ehPolicy,ehSite,moonchanSite} from './capture-eh-policy.js';
 import {captureMusic} from './capture-music.js';
 import {tiebaThread, fetchTiebaPlan} from './capture-tieba.js';
 import {douyinArticle,extractDouyinArticle} from './capture-douyin-article.js';
@@ -22,12 +24,17 @@ import {zeriComic,fetchZeriChapter} from './capture-zeri.js';
 import {kuaishouHost,fetchKuaishouPlan,extractKuaishouCapture} from './capture-kuaishou.js';
 const fail = message => Object.assign(Error(message), { status: 422 });
 const absolute = (v, base) => { try { const u = new URL(v, base); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.href : ''; } catch { return ''; } };
-const EH_HOST = /^(?:www\.)?(?:e-hentai|exhentai)\.org$/i;
+const galleryPath = /^\/g\/(\d+)\/[a-z0-9]+\/?$/i;
+const imagePagePath = /^\/s\/[a-z0-9]+\/(\d+)-(\d+)$/i;
+const normalizedPath = url => url.pathname.replace(/\/$/, '');
 const PIXIV_HOST = /^(?:www\.)?pixiv\.net$/i;
 const BILIBILI_HOST = /(?:^|\.)bilibili\.com$|(?:^|\.)b23\.tv$/i;
 const BILIBILI_IMAGE_HOST = /(?:^|\.)hdslb\.com$|(?:^|\.)bilivideo\.com$|(?:^|\.)bilibili\.com$/i;
 
-export function createCaptureDocumentFetcher({resolveHost=resolveCaptureHost,request:requestOverride,proxyAgent:getAgent=proxyAgent,timeoutMs=20000}={}){
+const addressConnectionErrors = new Set(['CAPTURE_PAGE_TIMEOUT','ETIMEDOUT','ECONNRESET','ECONNREFUSED','ENETUNREACH','EHOSTUNREACH']);
+
+export function createCaptureDocumentFetcher({resolveHost=resolveCaptureHost,request:requestOverride,proxyAgent:getAgent=proxyAgent,timeoutMs=20000,connectTimeoutMs=5000}={}){
+let preferredMoonchanAddress;
 async function fetchDocument(value, signal, redirects = 0, extra = {}) {
   const url = new URL(value), host = url.hostname.replace(/^\[|\]$/g, '');
   ehPolicy.check(value);
@@ -36,9 +43,13 @@ async function fetchDocument(value, signal, redirects = 0, extra = {}) {
   const addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await resolveHost(host,{signal});
   if (!addresses.length || addresses.some(v => !publicAddress(v.address))) throw fail('不能采集本机或内网地址');
   signal.throwIfAborted();
-  const target = addresses[0];
-  return new Promise((resolve, reject) => {
-    const agent = extra.direct ? undefined : getAgent();
+  const moonchan = moonchanSite(url);
+  const agent = extra.direct || moonchan ? undefined : getAgent();
+  const targets = moonchan && !extra.body ? [...addresses].sort((a,b)=>
+    Number(b.address===preferredMoonchanAddress)-Number(a.address===preferredMoonchanAddress)).slice(0,3) : [addresses[0]];
+  function readAt(target, hasAlternative) {
+   let receivedHeaders = false;
+   return new Promise((resolve, reject) => {
     const headers = {
       'User-Agent': extra.userAgent || 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
       Accept: extra.accept || 'text/html,image/*',
@@ -49,33 +60,77 @@ async function fetchDocument(value, signal, redirects = 0, extra = {}) {
     };
     const options = { signal, headers, ...(extra.body ? {method:'POST'} : {}), ...(agent ? { agent } : { lookup: (_host, lookupOptions, cb) => lookupOptions.all ? cb(null, [target]) : cb(null, target.address, target.family) }) };
     const req = (requestOverride || (url.protocol === 'https:' ? httpsRequest : httpRequest))(url, options, res => {
+      receivedHeaders = true;
+      clearTimeout(connectTimer);
+      const connectedAddress = res.socket?.remoteAddress;
       if ([301,302,303,307,308].includes(res.statusCode)) {
         res.resume();
         if (redirects >= 5 || !res.headers.location) return reject(fail('分享链接跳转过多'));
         // Client API responses must not become redirected HTML or forward a
         // POST body to an unrelated service.
         if (extra.body) return reject(fail('帖子数据接口发生跳转，可能需要平台验证；请重试'));
-        if(EH_HOST.test(host)&&extra.ehSession?.origin===url.origin){
+        let next;
+        try { next = new URL(res.headers.location, url); }
+        catch { return reject(fail('页面返回了无效的跳转地址')); }
+        if (moonchanSite(url) && (next.origin !== url.origin || normalizedPath(next) !== normalizedPath(url))) {
+          return reject(fail('Moonchan 跳转到了其他页面，未取得原图库或图片页'));
+        }
+        if(ehSite(url)&&extra.ehSession?.origin===url.origin){
           const cookie=(res.headers['set-cookie']||[]).map(value=>value.split(';')[0]).find(value=>/^nw=\d+$/.test(value));
           if(cookie)extra.ehSession.cookie=cookie;
         }
-        fetchDocument(new URL(res.headers.location, url).href, signal, redirects + 1, extra).then(resolve, reject); return;
+        fetchDocument(next.href, signal, redirects + 1, extra).then(resolve, reject); return;
       }
-      if (res.statusCode !== 200) { res.resume(); reject(fail(`页面无法读取（HTTP ${res.statusCode}），可能需要登录或验证`)); return; }
+      if (res.statusCode !== 200) { res.resume(); reject(Object.assign(fail(`页面无法读取（HTTP ${res.statusCode}）`), { code: `CAPTURE_HTTP_${res.statusCode}` })); return; }
       const type = res.headers['content-type'] || '', limit = type.startsWith('image/') ? MAX_IMAGE_BYTES : 8 * 1024 * 1024;
       if (type && !(extra.json ? /^(application\/json|text\/json|text\/plain)/i.test(type) || extra.jsonJavascript && /^application\/x-javascript(?:;|$)/i.test(type) : /^(text\/html|application\/xhtml\+xml|image\/)/i.test(type))) { res.destroy(); reject(fail(extra.json ? '链接没有返回可读取的帖子数据' : '链接没有返回网页或图片')); return; }
       if (Number(res.headers['content-length']) > limit) { res.destroy(); reject(fail('页面或图片超过采集大小上限')); return; }
       const chunks = []; let size = 0;
       res.on('data', chunk => { size += chunk.length; if (size > limit) { res.destroy(); reject(fail('页面或图片超过采集大小上限')); } else chunks.push(chunk); });
-      res.on('end', () => {const buffer=Buffer.concat(chunks),blocked=ehPolicy.response(url.href,buffer);if(blocked)reject(blocked);else resolve({ url: url.href, type, buffer });}); res.on('error', reject);
+      res.on('end', () => {
+        const buffer=Buffer.concat(chunks),blocked=ehPolicy.response(url.href,buffer);
+        if(blocked)return reject(blocked);
+        if(moonchan)preferredMoonchanAddress=addresses.some(row=>row.address===connectedAddress)?connectedAddress:target.address;
+        resolve({ url: url.href, type, buffer });
+      }); res.on('error', reject);
     });
-    const timer = setTimeout(() => req.destroy(fail('网页读取超时，请重试')), timeoutMs);
-    req.on('close', () => clearTimeout(timer)); req.on('error', reject); req.end(extra.body);
-  });
+    const timeout = () => req.destroy(Object.assign(fail('网页读取超时，请重试'), { code: 'CAPTURE_PAGE_TIMEOUT' }));
+    const timer = setTimeout(timeout, timeoutMs);
+    // A TCP connection can succeed while TLS stalls. Reserve enough time for
+    // the next validated address, without shortening a connected body's read.
+    const connectTimer = hasAlternative ? setTimeout(timeout, Math.min(connectTimeoutMs,timeoutMs)) : null;
+    if (connectTimer) req.once('socket',socket=>{
+      if(req.reusedSocket)clearTimeout(connectTimer);
+      else socket.once(url.protocol==='https:'?'secureConnect':'connect',()=>clearTimeout(connectTimer));
+    });
+    req.on('close', () => { clearTimeout(timer);clearTimeout(connectTimer); });
+    req.on('error', error => {
+      if (!receivedHeaders && addressConnectionErrors.has(error.code)) error.tryNextAddress=true;
+      reject(error);
+    });
+    req.end(extra.body);
+   });
+  }
+  for(let index=0;index<targets.length;index++){
+    const hasAlternative=index+1<targets.length;
+    try{return await readAt(targets[index],hasAlternative);}
+    catch(error){signal.throwIfAborted();if(!hasAlternative||!error.tryNextAddress)throw error;}
+  }
 }
 return fetchDocument;
 }
 const fetchDocument=createCaptureDocumentFetcher();
+const temporaryGalleryError = new Set(['CAPTURE_PAGE_TIMEOUT','CAPTURE_HTTP_502','CAPTURE_HTTP_503','CAPTURE_HTTP_504','ETIMEDOUT','ECONNRESET','EAI_AGAIN']);
+
+async function fetchGalleryDocument(url, signal, redirects = 0, options = {}) {
+  try { return await fetchDocument(url, signal, redirects, options); }
+  catch (error) {
+    signal.throwIfAborted();
+    if (!temporaryGalleryError.has(error.code)) throw error;
+    await sleep(500, undefined, { signal });
+    return fetchDocument(url, signal, redirects, options);
+  }
+}
 
 export async function fetchCapturePage(value, signal, redirects = 0, options = {}) {
   const url = new URL(value);
@@ -99,25 +154,31 @@ export async function fetchCapturePage(value, signal, redirects = 0, options = {
     return { url: post.url, type: 'application/x-znote-capture-plan', buffer: Buffer.from(''), plan: extractXPost(data, post.url) };
   }
   if (PIXIV_HOST.test(url.hostname) && /^\/(?:[a-z]{2}\/)?artworks\/\d+\/?$/i.test(url.pathname)) return fetchPixivPlan(url, signal);
-  const resource = await fetchDocument(value, signal, redirects);
-  if (EH_HOST.test(url.hostname) && /^\/g\/\d+\/[a-z0-9]+\/?$/i.test(url.pathname)) return expandEHentai(resource, signal, options);
+  const gallery = ehSite(url) && galleryPath.test(url.pathname);
+  if (gallery) url.searchParams.delete('p');
+  const resource = await (gallery ? fetchGalleryDocument : fetchDocument)(url.href, signal, redirects);
+  const mhjiaPath = mhjiaChapterPath(url);
+  if (mhjiaPath && mhjiaChapterPath(resource.url) !== mhjiaPath) throw fail('漫画家链接跳转到了其他页面，未取得该章节');
+  if (gallery) return expandEHentai(resource, signal, options);
   return resource;
 }
 
 function pageUrl(value, base, pattern) {
   try {
     const url = new URL(value, base);
-    return url.protocol === 'https:' && EH_HOST.test(url.hostname) && pattern.test(url.pathname) && !url.username && !url.password ? url.href : '';
+    return url.protocol === 'https:' && ehSite(url) && moonchanSite(url) === moonchanSite(base) &&
+      pattern.test(url.pathname) && !url.username && !url.password && !url.port ? url.href : '';
   } catch { return ''; }
 }
 
 function ehGalleryPage(html, url) {
   const warning=ehContentWarning(html);if(warning)throw warning;
   const { document } = parseHTML(html), title = document.querySelector('#gn')?.textContent?.trim() || document.title || 'E-Hentai 图集';
+  const galleryId = new URL(url).pathname.match(galleryPath)?.[1];
   const pageLinks = [...document.querySelectorAll('#gdt a[href]')].map(anchor => {
-    const href = pageUrl(anchor.getAttribute('href'), url, /^\/s\/[a-z0-9]+\/\d+-\d+$/i);
-    const index = Number(href.match(/-(\d+)$/)?.[1]);
-    return href && Number.isInteger(index) ? { href, index } : null;
+    const href = pageUrl(anchor.getAttribute('href'), url, imagePagePath);
+    const match = href && new URL(href).pathname.match(imagePagePath);
+    return match && match[1] === galleryId ? { href, index: Number(match[2]) } : null;
   }).filter(Boolean);
   const total = Number(document.querySelector('.gpc')?.textContent?.match(/of\s+(\d+)\s+images?/i)?.[1] || 0);
   const tags = [...document.querySelectorAll('#taglist a')].map(node => node.textContent?.trim()).filter(Boolean);
@@ -137,7 +198,7 @@ export async function confirmEhGallery(resource,signal,read=fetchDocument,sessio
   const html=resource.buffer.toString('utf8'),warning=ehContentWarning(html);
   if(!warning)return {resource,session};
   const base=new URL(resource.url),{document}=parseHTML(html);
-  const confirmation=[...document.querySelectorAll('a[href]')].map(a=>{try{return new URL(a.getAttribute('href'),base);}catch{return null;}}).find(url=>url&&url.origin===base.origin&&EH_HOST.test(url.hostname)&&!url.username&&!url.password&&url.pathname.replace(/\/$/,'')===base.pathname.replace(/\/$/,'')&&url.searchParams.get('nw')==='session');
+  const confirmation=[...document.querySelectorAll('a[href]')].map(a=>{try{return new URL(a.getAttribute('href'),base);}catch{return null;}}).find(url=>url&&url.origin===base.origin&&ehSite(url)&&!url.username&&!url.password&&normalizedPath(url)===normalizedPath(base)&&url.searchParams.get('nw')==='session');
   if(!confirmation)throw warning;
   const confirmed=await read(confirmation.href,signal,0,{referer:base.href,ehSession:session});
   if(new URL(confirmed.url).origin!==base.origin||new URL(confirmed.url).pathname.replace(/\/$/,'')!==base.pathname.replace(/\/$/,'')||ehContentWarning(confirmed.buffer.toString('utf8')))throw warning;
@@ -145,16 +206,18 @@ export async function confirmEhGallery(resource,signal,read=fetchDocument,sessio
 }
 
 export async function fetchEhImageCandidates(value,signal){
-  const url=pageUrl(value,value,/^\/s\/[a-z0-9]+\/\d+-\d+$/i);
+  const url=pageUrl(value,value,imagePagePath);
   if(!url)throw fail('E-Hentai 图片页地址无效');
-  const resource=await fetchDocument(url,signal,0,{referer:'https://'+new URL(url).hostname+'/'});
+  const resource=await fetchGalleryDocument(url,signal,0,{referer:'https://'+new URL(url).hostname+'/'});
   const candidates=ehImagePage(resource.buffer.toString('utf8'),resource.url).candidates;
   if(!candidates.length)throw fail('E-Hentai 图片页没有返回有效地址');
   return candidates;
 }
 
 function ehImagePage(html, url) {
-  const { document } = parseHTML(html), image = document.querySelector('#img'), display = absolute(image?.getAttribute('src') || '', url);
+  const { document } = parseHTML(html);
+  const image = document.querySelector('#img')?.getAttribute('src');
+  const display = image ? absolute(image, url) : '';
   const original = [...document.querySelectorAll('#i6 a[href]')].map(node => absolute(node.getAttribute('href') || '', url)).find(value => /\/fullimg\/\d+\/\d+\//.test(value)) || '';
   const index = Number(url.match(/-(\d+)$/)?.[1]);
   return { index, candidates: [...new Set([display, original].filter(Boolean))] };
@@ -165,8 +228,9 @@ async function expandEHentai(resource, signal, options = {}) {
   const confirmed=await confirmEhGallery(resource,signal);resource=confirmed.resource;
   const first = ehGalleryPage(resource.buffer.toString('utf8'), galleryUrl);
   if (!first.pageLinks.length) throw fail('E-Hentai 图集页面没有可读取的图片，可能需要登录或验证');
-  if (first.total > 200) throw fail('E-Hentai 图集超过 200 张，请分段采集');
-  const total = Math.min(first.total || first.pageLinks.length, 200), pageCount = Math.max(1, Math.ceil(total / first.pageLinks.length));
+  const total = first.total || first.pageLinks.length;
+  if (total > MAX_CAPTURE_GROUP_IMAGES) throw fail(`图集有 ${total} 页，超过单个图片组的 ${MAX_CAPTURE_GROUP_IMAGES} 页上限`);
+  const pageCount = Math.max(1, Math.ceil(total / first.pageLinks.length));
   const galleryPages = [galleryUrl, ...Array.from({ length: pageCount - 1 }, (_, index) => {
     const next = new URL(galleryUrl); next.searchParams.set('p', String(index + 1)); return next.href;
   })];
@@ -174,18 +238,21 @@ async function expandEHentai(resource, signal, options = {}) {
   for (let index = 1; index < galleryPages.length; index++) {
     signal.throwIfAborted();
     options.progress?.(`正在读取图集目录 ${index+1}/${galleryPages.length}`);
-    const page=await fetchDocument(galleryPages[index], signal, 0, { referer: galleryUrl,ehSession:confirmed.session });
+    const page=await fetchGalleryDocument(galleryPages[index], signal, 0, { referer: galleryUrl,ehSession:confirmed.session });
     pageResources.push((await confirmEhGallery(page,signal,fetchDocument,confirmed.session)).resource);
   }
   const pageLinks = new Map();
   for (const page of pageResources) for (const entry of ehGalleryPage(page.buffer.toString('utf8'), page.url).pageLinks) pageLinks.set(entry.index, entry.href);
-  const ordered = [...pageLinks.entries()].sort((a, b) => a[0] - b[0]).slice(0, total || 200);
+  const ordered = [...pageLinks.entries()].sort((a, b) => a[0] - b[0]).slice(0, total);
+  if (moonchanSite(galleryUrl) && (ordered.length !== total || ordered.some(([index], offset) => index !== offset + 1))) {
+    throw fail('Moonchan 未返回完整且连续的图片清单，请稍后重试');
+  }
   const imagePages = [];
   // Limit page reads to two; a detected ban stops subsequent batches and
   // the shared policy also prevents queued tasks/retries hitting that exit.
   for (let offset = 0; !options.deferImages && offset < ordered.length; offset += 2) {
     signal.throwIfAborted();
-    const batch = await Promise.all(ordered.slice(offset, offset + 2).map(([, href]) => fetchDocument(href, signal, 0, { referer: galleryUrl })));
+    const batch = await Promise.all(ordered.slice(offset, offset + 2).map(([, href]) => fetchGalleryDocument(href, signal, 0, { referer: galleryUrl })));
     imagePages.push(...batch.map((page, batchIndex) => ({ page, index: ordered[offset + batchIndex][0] })));
   }
   const images = options.deferImages?ordered.map(([index,href])=>({index,candidates:[href]})):imagePages.sort((a, b) => a.index - b.index).map(({ page, index }) => {

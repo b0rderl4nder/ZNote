@@ -3,6 +3,7 @@ import {normalizeRemoteImage} from './remote-image.js';
 import { blockedSite } from './site-policy.js';
 import {readPlayableVideo} from './video-fetch.js';
 import {normalizeServer,requestAt,routeConnection,remotePathAllowed,remoteCapture} from './connection-routes.js';
+import {captureReceiptSource,captureSnapshot,listCaptureReceipts,updateCaptureReceipt} from './capture-receipts.js';
 export const defaults = { server: 'http://localhost:3741', token: '', remoteServer:'', remoteToken:'', collection_id: '', tags: '', hover: true, dock: true, saveAction: 'save', downloadKey: 's', saveKey: 'z', previewWidth: 720, blockedSites: [], largeImageDefault: 'inherit' };
 export async function settings() {
   const stored = await chrome.storage.local.get([...Object.keys(defaults), 'shortcutVersion']);
@@ -26,13 +27,23 @@ export async function jobConnection(kind,id,config=null){
   const token=remote?config.remoteToken:config.token;if(!token)throw Error('原任务入口尚未授权，请重新连接后查询');
   return {...config,server,token,remote,kind:ref.kind||kind};
 }
-export async function api(path, options = {}, config = null) {
+export async function api(path, options = {}, config = null, preview = {}) {
   config ||= await settings();
   const task=path.match(/^\/api\/(captures|imports)\/([a-f\d-]{36})(\/retry)?$/),create=options.method==='POST'&&['/api/captures','/api/imports'].includes(path);
+  const originalKind=path==='/api/imports'?'imports':'captures';
+  const input=create?JSON.parse(options.body||'{}'):null;
+  const receiptKey=create?(input.request_id||crypto.randomUUID()):null;
+  const existingReceipt=receiptKey&&(await listCaptureReceipts()).find(row=>row.key===receiptKey&&row.jobId);
+  if (receiptKey&&!input.repeat) await updateCaptureReceipt(receiptKey,{
+    kind:originalKind,source:captureReceiptSource(input.text||input.url),collection_id:input.collection_id||null,image_mode:input.image_mode,
+    ...(!existingReceipt?{state:'submitting',message:'正在提交采集',jobId:null,server:null}:{}),
+    ...(preview.title?{sourceTitle:preview.title}:{}),...(preview.thumbnail?{thumbnail:preview.thumbnail}:{}),
+  });
+  try {
   // Respect an internally selected route; probing again could switch a write
   // after the caller has already chosen the remote image handoff.
   const route=task?await jobConnection(task[1],decodeURIComponent(task[2]),config):typeof config.remote==='boolean'?config:await connection(config,{localOnly:!remotePathAllowed(path)&&path!=='/api/imports',signal:options.signal});
-  const originalKind=path==='/api/imports'?'imports':'captures';let kind=task?route.kind:originalKind;
+  let kind=task?route.kind:originalKind;
   if(route.remote){
     if(task){kind=route.kind==='imports'?'captures':route.kind;path=`/api/${kind}/${task[2]}${task[3]||''}`;}
     if(create){const input=JSON.parse(options.body||'{}');if(path==='/api/imports')input.text=input.url;path='/api/captures';kind='captures';options={...options,body:JSON.stringify(remoteCapture(input))};}
@@ -42,9 +53,26 @@ export async function api(path, options = {}, config = null) {
   if(create&&data.id){
     const ref={server:serverUrl(route.server),kind,time:Date.now()};
     await chrome.storage.local.set({['captureRoute:'+originalKind+':'+data.id]:ref,['captureRoute:'+kind+':'+data.id]:ref});
+    if(!data.repeat_required)await updateCaptureReceipt(receiptKey,{
+      ...captureSnapshot(data),server:ref.server,remote:route.remote,checkedAt:null,
+      kind:originalKind,source:captureReceiptSource(input.text||input.url),collection_id:input.collection_id||null,image_mode:input.image_mode,
+      ...(preview.title?{sourceTitle:preview.title}:{}),...(preview.thumbnail?{thumbnail:preview.thumbnail}:{}),
+    }).catch(()=>{});
+  }
+  if (task?.[3] && data.id) {
+    const rows = await listCaptureReceipts();
+    await Promise.allSettled(rows.filter(row => row.jobId === data.id && row.kind === task[1])
+      .map(row => updateCaptureReceipt(row.key, captureSnapshot(data))));
   }
   if(data&&typeof data==='object'&&!Array.isArray(data))data.connection={server:serverUrl(route.server),remote:route.remote,kind};
   return data;
+  } catch (error) {
+    if (receiptKey&&!existingReceipt&&!input.repeat) await updateCaptureReceipt(receiptKey,{
+      state:error.status?'rejected':'unconfirmed',
+      message:error.status?error.message:'未确认提交结果，请先检查任务列表再重试',
+    }).catch(()=>{});
+    throw error;
+  }
 }
 export async function saveImage(blob, details, signal, config = null) {
   if (blob.size > 100 * 1024 * 1024) throw new Error('图片超过 100 MB');
@@ -67,7 +95,6 @@ export async function queueRemoteImage(urls,details,config,signal){
   const remote_image=normalizeRemoteImage({urls:[...new Set(urls.filter(v=>/^https?:\/\//i.test(v||'')))].slice(0,8),source_url:details.source_url,title:(details.title||'网页图片').slice(0,200)});
   const job=await api('/api/captures',{method:'POST',headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({text:remote_image.urls[0],remote_image,collection_id:config.collection_id||null,tags:config.tags.split(/[,，]/).map(t=>t.trim()).filter(Boolean).slice(0,20),request_id:'clipper-image:'+crypto.randomUUID(),...(['original','compress'].includes(config.largeImageDefault)?{image_size_mode:config.largeImageDefault}:{})})},config);
   await chrome.storage.local.set({lastCapture:{id:job.id,server:job.connection?.server||config.server,kind:'captures',time:Date.now()}});
-  await chrome.action.setBadgeText({text:'…'});
   return {...job,kind:'remote-capture'};
 }
 export async function prepareImageRequests() {

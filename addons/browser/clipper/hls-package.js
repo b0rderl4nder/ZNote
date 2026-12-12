@@ -16,7 +16,7 @@ function attributes(line) {
 }
 export async function packageHls(
   url,
-  { signal, onProgress = () => {}, quality = -1 } = {},
+  { signal, onProgress = () => {}, quality = -1, initialManifest } = {},
 ) {
   const files = new Map(),
     downloads = new Map();
@@ -121,7 +121,9 @@ export async function packageHls(
       }),
     );
   }
-  const source = await manifest(url),
+  const source = initialManifest && initialManifest.length <= 2 * 1024 * 1024 && initialManifest.trimStart().startsWith('#EXTM3U')
+    ? { lines: initialManifest.trim().split(/\r?\n/).map(s => s.trim()), url: httpUrl(url) }
+    : await manifest(url),
     variants = [];
   for (let i = 0; i < source.lines.length; i++)
     if (

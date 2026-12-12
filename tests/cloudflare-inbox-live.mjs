@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 // Explicit real-cloud acceptance. Only creates/deletes its own test collection,
 // captures, cloud records and temporary credentials. Never changes the user's PIN.
 import assert from'node:assert/strict';import{readFile,mkdtemp,writeFile}from'node:fs/promises';import{resolve,join}from'node:path';import{DatabaseSync}from'node:sqlite';import{randomBytes,randomUUID,createHash}from'node:crypto';import{chromium}from'playwright';
@@ -6,7 +7,7 @@ if(!process.argv.includes('--live'))throw Error('Pass --live');
 const config=JSON.parse(await readFile('data/cloudflare-collector/config.json','utf8')),db=new DatabaseSync('data/znote.sqlite');db.exec('PRAGMA busy_timeout=5000');
 const sourceJob=process.argv.find(value=>value.startsWith('--source-job='))?.slice('--source-job='.length);
 let source='https://httpbin.org/image/png';
-if(sourceJob){assert.match(sourceJob,/^[a-f0-9-]{36}$/);const job=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get()?.value||'[]').find(job=>job.id===sourceJob);assert.ok(job?.request_id?.startsWith('cf:'),'Only an existing remote capture can provide this test link');source=job.source_url;}
+if(sourceJob){assert.match(sourceJob,/^[a-f0-9-]{36}$/);const job=captureRecords(db).find(job=>job.id===sourceJob);assert.ok(job?.request_id?.startsWith('cf:'),'Only an existing remote capture can provide this test link');source=job.source_url;}
 const tokenId=randomUUID(),token='zn_'+randomBytes(32).toString('hex'),dir=await mkdtemp(resolve('artifacts/cloudflare-inbox-live-')),result={url:config.relay_origin,ui:[]};
 const pin=db.prepare("SELECT value FROM settings WHERE key='password'").get()?.value;
 db.prepare('INSERT INTO tokens(id,name,hash,scope,kind,created_at,expires_at) VALUES(?,?,?,?,?,?,?)').run(tokenId,'临时远程采集验收',createHash('sha256').update(token).digest('hex'),'admin','session',new Date().toISOString(),new Date(Date.now()+900000).toISOString());

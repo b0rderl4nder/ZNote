@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -61,7 +62,7 @@ try {
   await firstButton.click();
   await first.getByRole('button', {name:'已保存 ✓'}).waitFor({timeout:15000});
   assert.equal((await (await context.request.get(base + '/api/captures')).json()).jobs.length,2);
-  const stored=JSON.parse(runtime.db.prepare('SELECT value FROM settings WHERE key=?').get('mobile_captures_v1').value).find(job=>job.id===failed.id);
+  const stored=captureRecords(runtime.db).find(job=>job.id===failed.id);
   assert.equal(stored.status,'completed');
   assert.equal(Object.hasOwn(stored.input,'browser_html'),false);
   await first.getByRole('button', {name:'已保存 ✓'}).click();

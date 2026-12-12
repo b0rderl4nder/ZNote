@@ -22,6 +22,7 @@ export async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(value.error || "请求失败");
     error.status = response.status;
+    error.moveConflicts = value.move_conflicts;
     throw error;
   }
   return value;

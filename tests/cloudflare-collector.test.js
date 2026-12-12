@@ -17,3 +17,14 @@ test('collector retains completed outbox until cloud acknowledges, and only retr
 test('cloud cannot replace local API paths or forward its own request id and credentials',async()=>{
  const f=fixture();f.setCloud({...claim,input:{...claim.input,request_id:'attacker',local_origin:'http://private.test',token:'secret',browser_html:'unsafe'}});const collector=createCollector(f);await collector.step();assert.deepEqual(Object.keys(f.inputs[0]).sort(),['collection_id','image_mode','request_id','tags','text']);assert.equal(f.inputs[0].request_id,'cf:'+id);
 });
+test('collector caches inbox receipts without waiting for jobs to be accepted by ZNote',async()=>{
+ const f=fixture(),synced_at=new Date().toISOString();
+ const history={synced_at,jobs:[{id,status:'queued',title:'待开发机领取'}]};
+ const collector=createCollector({...f,relay:async(path,method,input)=>{
+  const result=await f.relay(path,method,input);
+  assert.equal(input.include_history,true);
+  return {...result,history};
+ }});
+ await collector.step();
+ assert.deepEqual(f.persisted.at(-1).history,history);
+});

@@ -15,23 +15,15 @@ export function windowsProxyServer(value) {
   return /^https?:\/\//i.test(selected)?selected:`http://${selected}`;
 }
 
-function readWindowsProxy() {
-  if (process.platform !== 'win32') return '';
+export function readWindowsProxy({platform=process.platform,run=execFileSync}={}) {
+  if (platform !== 'win32') return '';
   try {
-    const enabled = execFileSync('reg', [
+    const values = run('reg', [
       'query',
       'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
-      '/v',
-      'ProxyEnable',
-    ], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(enabled)) return '';
-    const server = execFileSync('reg', [
-      'query',
-      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
-      '/v',
-      'ProxyServer',
-    ], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    const value = server.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i)?.[1]?.trim() || '';
+    ], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500 });
+    if (!/ProxyEnable\s+REG_DWORD\s+0x1\b/i.test(values)) return '';
+    const value = values.match(/ProxyServer\s+REG_SZ\s+([^\r\n]+)/i)?.[1]?.trim() || '';
     if (!value || /^(?:auto|direct)$/i.test(value)) return '';
     // WinINet accepts `http=host:port;https=host:port`. Use the HTTPS route
     // when present, otherwise the single proxy value used by Clash.

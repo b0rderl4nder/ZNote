@@ -1,9 +1,11 @@
 (() => {
-  if (window.top !== window) return;
+  if (window.top !== window || globalThis.ZNoteRegionCaptureInstalled) return;
+  globalThis.ZNoteRegionCaptureInstalled = true;
   let cancelCurrent;
   const clamp=(n,max)=>Math.max(0,Math.min(max,n));
   function select(reply) {
     cancelCurrent?.();
+    document.getElementById('znote-region-capture')?.remove();
     globalThis.ZNotePageTools?.suspend(true);
     document.getElementById('znote-region-result')?.remove();
     const host=document.createElement('div');host.setAttribute('data-znote-overlay','');host.id='znote-region-capture';

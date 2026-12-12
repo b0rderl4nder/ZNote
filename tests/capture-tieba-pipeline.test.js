@@ -29,7 +29,14 @@ test('Tieba picture failure continues other pictures and retry skips saved membe
   const manager=createCaptureManager({db,dataDir:'unused',validateCollection:()=>{},work:fn=>fn(),exists:id=>saved.get(id),page:async()=>({plan}),image:async url=>{calls.push(url);if(failing&&url===plan.images[1])throw Error('图片暂时不可读');return Buffer.from('image');},saveImage:async(buffer,item)=>{saved.set(item.id,item);return item;},saveNote:()=>{throw Error('Must not create an extra note');}});
   try{
     const job=manager.add({text:source});await assert.rejects(manager.wait(job.id,AbortSignal.timeout(3000)),/其他图片已继续处理/);
+    const partial=manager.get(job.id);
+    assert.equal(partial.stage,'partial');
+    assert.equal(partial.media_progress.expected,3);
+    assert.equal(partial.media_progress.saved,2);
+    assert.deepEqual(partial.media_progress.missing,[{kind:'image',index:1,message:'图片暂时不可读'}]);
     assert.equal(saved.size,2);failing=false;manager.retry(job.id);await manager.wait(job.id,AbortSignal.timeout(3000));
+    assert.equal(manager.get(job.id).media_progress.saved,3);
+    assert.deepEqual(manager.get(job.id).media_progress.missing,[]);
     assert.equal(saved.size,3);assert.deepEqual(calls,[...plan.images,plan.images[1]]);
     assert.deepEqual([...saved.values()].map(item=>item.group_index).sort(),[0,1,2]);
   }finally{await manager.stop();db.close();}

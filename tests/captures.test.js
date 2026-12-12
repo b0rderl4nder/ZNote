@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {copyFile,mkdtemp} from 'node:fs/promises';
@@ -211,5 +212,5 @@ test('capture archives image groups locally, retries without duplication, persis
   incoming.push({message_type:1,message_state:2,message_id:'1',from_user_id:'owner',create_time_ms:Date.now(),item_list:[{type:1,text_item:{text:'灵感\n第二行\nhttps://xhslink.com/a/abcd'}}]});
   await runtime.weixin.tick(new AbortController().signal);await runtime.weixin.tick(new AbortController().signal);
   const state=runtime.weixin.status();assert.equal(state.jobs[0].state,'done');const daily=await json('/api/items/'+state.jobs[0].items[0]);assert.match(daily.content,/灵感\n第二行/);assert.match(daily.content,/已归档/);
-  assert.equal(JSON.parse(runtime.db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get().value).length,5);
+  assert.equal(captureRecords(runtime.db).length,5);
 });

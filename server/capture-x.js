@@ -4,7 +4,7 @@ export function xPost(value) {
   try {
     const url = new URL(value);
     const match = url.pathname.match(/^\/([\w]+)\/status\/(\d{1,40})(?:\/(?:photo|video)\/\d+)?\/?$/);
-    if (url.protocol !== 'https:' || !/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/.test(url.hostname) || !match) return null;
+    if (url.protocol !== 'https:' || !/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/.test(url.hostname) || url.port || url.username || url.password || !match) return null;
     return { id: match[2], url: `https://x.com/${match[1]}/status/${match[2]}` };
   } catch { return null; }
 }
@@ -27,7 +27,9 @@ export function extractXPost(data, source) {
   if (!post || String(data?.id_str) !== post.id || data.__typename === 'TweetTombstone')
     throw fail('X 公开接口未返回这条推文的内容；这不代表推文已删除。请打开原帖，显示正文和媒体后用网页内采集入口重试');
   const media = Array.isArray(data.mediaDetails) ? data.mediaDetails.filter(m => m.type === 'photo').map(m => m.media_url_https) : (data.photos || []).map(p => p.url);
-  const images = [...new Set(media.map(value => xImage(value)).filter(Boolean))];
+  const normalized = media.map(value => xImage(value));
+  if (normalized.some(url => !url)) throw fail(`X 只提供了 ${normalized.filter(Boolean).length}/${media.length} 张可读取的图片地址，未保存不完整的作品`);
+  const images = [...new Set(normalized)];
   const author = [data.user?.name, data.user?.screen_name ? `@${data.user.screen_name}` : ''].filter(Boolean).join(' ');
   let content = String(data.text || '');
   // Expand actual outbound links, retaining the text and excluding only the
@@ -55,12 +57,36 @@ export function extractXPost(data, source) {
 
 const browserPostSchema=z.object({
   id:z.string().regex(/^\d{1,40}$/),text:z.string().max(100000),
-  images:z.array(z.string().max(2048)).max(4),
+  images:z.array(z.string().max(2048)).max(100),
   author:z.object({name:z.string().max(200),screen_name:z.string().regex(/^\w{1,50}$/)}),
   video:z.boolean().default(false),
   video_urls:z.array(z.string().max(2048)).max(16).optional(),
   videos:z.array(z.array(z.string().max(2048)).min(1).max(16)).max(4).optional(),
 }).strict();
+
+const browserCaptureHint = z.object({
+  id: z.string().regex(/^\d{1,40}$/),
+  reason: z.enum(['media', 'video']),
+  expected_images: z.number().int().min(0).max(100).optional(),
+  expected_videos: z.number().int().min(0).max(4).optional(),
+}).strict();
+
+export function parseXCaptureHint(raw, source) {
+  const parsed = browserCaptureHint.safeParse(raw);
+  if (!parsed.success || parsed.data.id !== xPost(source)?.id) throw fail('浏览器采集提示与当前推文不匹配');
+  return parsed.data;
+}
+
+export function confirmXCaptureHint(plan, hint, source) {
+  if (!hint) return plan;
+  if (!plan || xPost(plan.url)?.id !== xPost(source)?.id) throw fail('公开接口没有提供同一条推文的完整数据');
+  const images = plan.images?.length || 0;
+  const videos = plan.kind === 'video' ? 1 : plan.live_videos?.length || 0;
+  if (images < (hint.expected_images || 0)) throw fail(`X 公开接口只提供了 ${images}/${hint.expected_images} 张图片地址，请在原帖显示全部媒体后重试`);
+  if (videos < (hint.expected_videos || 0)) throw fail(`X 公开接口只提供了 ${videos}/${hint.expected_videos} 段视频，请在原帖播放后重试`);
+  if (!images && !videos) throw fail('公开接口没有提供可保存的媒体，链接保留在采集记录中');
+  return plan;
+}
 export function extractBrowserXPost(raw,source){
   const post=xPost(source),parsed=browserPostSchema.safeParse(raw);
   if(!post||!parsed.success||parsed.data.id!==post.id)throw fail('浏览器推文数据与当前链接不匹配，未采集');

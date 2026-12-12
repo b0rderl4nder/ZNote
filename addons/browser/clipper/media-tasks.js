@@ -1,5 +1,7 @@
+import {waitForDownload} from './gallery-download.js';
 import { settings, prepareImageRequests, connection } from './client.js';
-import { publishDownloadReceipt } from './download-receipts.js';
+import { publishDownloadReceipt, rememberMediaResult } from './download-receipts.js';
+import { taskThumbnail } from './task-metadata.js';
 
 const KEY = 'mediaTasks';
 const OFFSCREEN_PATH = 'media-worker.html';
@@ -34,18 +36,30 @@ export async function startMediaTask(resource, action, tabId, providedConfig = n
   if (action === 'save' && !config.token) throw new Error('请先在连接设置中连接 ZNote');
   if (resource.kind === 'hls' && !config.token) throw new Error('m3u8 合并需要先连接 ZNote');
   if(action==='download'&&['image','work'].includes(resource.kind))await prepareImageRequests();
-  const tasks = await load();
-  const existing = Object.values(tasks).find(task =>
-    task.tabId === tabId && task.resourceId === resource.id && task.action === action && ['queued', 'running'].includes(task.status));
-  if (existing) return existing;
   const origin = new URL((await chrome.tabs.get(tabId)).url).origin;
-  const task = {
+  const candidate = {
     id: crypto.randomUUID(), tabId, origin, resourceId: resource.id,
-    title: resource.title, action, status: 'queued', message: '正在加入后台任务…',
+    resourceKind:resource.kind,collection_id:action==='save'?config.collection_id||null:null,server:config.server,
+    title: resource.title, source: resource.source_url, thumbnail:taskThumbnail(resource.thumbnail||resource.poster,resource.source_url),
+    action, status: 'queued', message: '正在加入后台任务…',
     created: Date.now(), updated: Date.now(),
   };
-  tasks[task.id] = task;
-  await save(tasks);
+  const task=await navigator.locks.request(KEY,async()=>{
+    const tasks=await load();
+    const existing=Object.values(tasks).find(row=>row.resourceId===resource.id&&row.action===action
+      &&(row.collection_id||null)===candidate.collection_id&&row.server===candidate.server
+      &&(row.tabId===tabId||resource.kind==='work'&&row.resourceKind==='work'&&row.origin===origin)
+      &&['queued','running'].includes(row.status));
+    if(existing){
+      existing.watchTabs=[...new Set([...(existing.watchTabs||[]),tabId])].slice(-20);
+      await save(tasks);
+      return existing;
+    }
+    tasks[candidate.id]=candidate;
+    await save(tasks);
+    return candidate;
+  });
+  if(task.id!==candidate.id)return task;
   try {
     await ensureOffscreen();
     const response = await chrome.runtime.sendMessage({
@@ -58,8 +72,8 @@ export async function startMediaTask(resource, action, tabId, providedConfig = n
     if (!response?.ok) throw new Error(response?.error || '后台视频任务启动失败');
     return task;
   } catch(error) {
-    task.status='failed';task.message=error?.message||'后台视频任务启动失败';task.updated=Date.now();
-    tasks[task.id]=task;await save(tasks);throw error;
+    await updateMediaTask({id:task.id,status:'failed',message:error?.message||'后台视频任务启动失败'});
+    throw error;
   }
 }
 
@@ -70,18 +84,24 @@ export async function mediaTasksForTab(tabId) {
 export const downloadJob = task => ({...task, kind:task.action==='save'?'media':'download', status:task.status==='complete'?'completed':task.status});
 export async function getDownloadJob(id, tabId) {
   const task=(await load())[id];
-  if(!task || task.tabId!==tabId)return null;
+  if(!task || (task.tabId!==tabId&&!task.watchTabs?.includes(tabId)))return null;
   return downloadJob(task);
 }
 
 export async function updateMediaTask(patch) {
   if (!patch?.id) throw new Error('后台任务编号无效');
-  const tasks = await load(), task = tasks[patch.id];
+  const task=await navigator.locks.request(KEY,async()=>{
+    const tasks=await load(), current=tasks[patch.id];
+    if(!current)return null;
+    Object.assign(current,patch,{updated:Date.now()});
+    await save(tasks);
+    return current;
+  });
   if (!task) return null;
-  Object.assign(task, patch, { updated: Date.now() });
-  await save(tasks);
   if (task.action === 'download' && ['complete', 'failed'].includes(task.status)) {
     await publishDownloadReceipt(task.tabId, task.origin, task).catch(() => {});
+  } else if (['complete','failed','stopped'].includes(task.status)) {
+    await rememberMediaResult(task).catch(() => {});
   }
   chrome.tabs.sendMessage(task.tabId, { type: 'media-task-update', task }, { frameId: 0 }).catch(() => {});
   return task;
@@ -94,26 +114,6 @@ export async function downloadMediaBlob(message) {
   } else if (!message.url?.startsWith('blob:' + chrome.runtime.getURL(''))) {
     throw new Error('后台下载地址无效');
   }
-  let id, settled = false, downloadListener, timer;
-  const completion = new Promise((resolve, reject) => {
-    downloadListener = delta => {
-      if (delta.id !== id || !delta.state) return;
-      if (delta.state.current === 'complete') finish(resolve);
-      else if (delta.state.current === 'interrupted') finish(() => reject(new Error('浏览器下载被中断')));
-    };
-    const finish = callback => { if(settled)return;settled=true;clearTimeout(timer);chrome.downloads.onChanged.removeListener(downloadListener);callback({ id }); };
-    chrome.downloads.onChanged.addListener(downloadListener);
-  });
-  try {
-    id = await chrome.downloads.download({ url: message.url, filename: message.filename, conflictAction: 'uniquify', saveAs: false });
-    const [current] = await chrome.downloads.search({ id });
-    if (current?.state === 'complete') {
-      settled=true;chrome.downloads.onChanged.removeListener(downloadListener);return { id };
-    }
-    if (current?.state === 'interrupted') throw new Error('浏览器下载被中断');
-    timer=setTimeout(()=>{if(settled)return;chrome.downloads.cancel(id).catch(()=>{});downloadListener({id,state:{current:'interrupted'}});},120000);
-    return completion;
-  } catch(error) {
-    settled=true;chrome.downloads.onChanged.removeListener(downloadListener);throw error;
-  }
+  const id = await chrome.downloads.download({ url: message.url, filename: message.filename, conflictAction: 'uniquify', saveAs: false });
+  return waitForDownload(id);
 }

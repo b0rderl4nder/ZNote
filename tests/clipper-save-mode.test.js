@@ -6,6 +6,22 @@ import {tmpdir} from 'node:os';
 import {createApp} from '../server/app.js';
 import {downloadWork} from '../addons/browser/clipper/work-download.js';
 
+test('book downloads resolve each page on demand and continue after a page timeout', async () => {
+  const pages = Array.from({ length: 205 }, (_, i) => `https://ex.moonchan.xyz/s/example/123-${i + 1}`);
+  const resolved = [], downloads = [];
+  await assert.rejects(downloadWork({}, {}, async (_, name) => downloads.push(name), () => {}, {
+    resolve: async () => ({ title: '长图集', images: pages, image_pages: pages }),
+    resolvePage: async page => {
+      resolved.push(page);
+      if (page === pages[1]) throw Error('图片页超时');
+      return ['https://cdn.example/page.png'];
+    },
+    image: async () => new Blob(['image'], { type: 'image/png' }),
+  }), /已下载 204\/205.*第 2 项.*超时/);
+  assert.deepEqual(resolved, pages);
+  assert.equal(downloads.length, 204);
+});
+
 test('download parser does not create library content or capture history; accepts only bounded platform browser data',async()=>{
   const runtime=createApp({dataDir:await mkdtemp(join(tmpdir(),'znote-resolve-')),captureOptions:{page:async url=>({plan:{kind:'note',url,title:'套图',images:['https://cdn.example/1.png','https://cdn.example/2.png']}})}});
   const server=runtime.app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
