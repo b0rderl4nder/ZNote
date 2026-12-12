@@ -49,15 +49,19 @@ try {
 
   await page.goto(`${base}/?item=${note.id}`);
   const noteDialog = page.getByRole('dialog', { name: '图文笔记', exact: true });
-  await noteDialog.getByRole('button', { name: '预览', exact: true }).click();
-  await noteDialog.locator('.note-toc').waitFor();
-  assert.equal(await noteDialog.locator('.note-toc a').count(), 3);
-  assert.deepEqual(await noteDialog.locator('.markdown-preview h1, .markdown-preview h2, .markdown-preview h3').evaluateAll(nodes => nodes.map(node => node.id)), [
-    'note-heading-总览-1', 'note-heading-第一部分-2', 'note-heading-细节-3',
-  ]);
+  const desktopOutline = noteDialog.locator('.note-reader-sidebar .note-reader-toc');
+  await desktopOutline.waitFor();
+  const links = await desktopOutline.locator('a').evaluateAll(nodes => nodes.map(node => node.getAttribute('href').slice(1)));
+  const headings = await noteDialog.locator('.markdown-preview h1, .markdown-preview h2, .markdown-preview h3').evaluateAll(nodes => nodes.map(node => node.id));
+  assert.equal(links.length, 3);
+  assert.equal(new Set(links).size, 3);
+  assert.deepEqual(links, headings);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await noteDialog.locator('.note-toc a').filter({ hasText: '细节' }).tap();
+  await noteDialog.getByRole('button', { name: '目录', exact: true }).tap();
+  const mobileOutline = page.locator('.note-reader-outline-dialog');
+  await mobileOutline.locator('a').filter({ hasText: '细节' }).tap();
+  await mobileOutline.waitFor({ state: 'hidden' });
 
   await noteDialog.getByRole('button', { name: '关闭窗口', exact: true }).click();
   if (await page.getByRole('button', { name: '打开导航', exact: true }).count()) await page.getByRole('button', { name: '打开导航', exact: true }).tap();

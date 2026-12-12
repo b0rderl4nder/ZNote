@@ -4,3 +4,4 @@
 html[data-theme="dark"] .download-state.state-failed{color:#f2aaa3}
 
 .downloads-footer{flex-wrap:wrap}.downloads-footer .downloads-clear{display:inline-flex;align-items:center;gap:6px;padding:8px;font-size:12px}.downloads-footer>span{margin-left:auto}@media(max-width:600px){.downloads-footer nav{margin-left:auto}.downloads-footer .downloads-clear{min-height:40px}.download-row-footer>div{row-gap:8px}}
+.download-row-heading .download-thumb{width:48px;height:42px;object-fit:cover;border-radius:6px;flex:none}

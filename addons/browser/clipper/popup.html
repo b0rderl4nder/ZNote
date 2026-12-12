@@ -1,27 +1,31 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ZNote · 网页采集</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="ui/panel.css"><link rel="stylesheet" href="popup.css"></head>
 <body class="popup addon-shell"><main>
-  <header class="addon-heading"><div class="addon-name"><img src="icons/icon-48.png" alt="">ZNote <span>网页采集</span></div><button id="library-open" class="icon-link" aria-label="前往 ZNote 知识库">↗</button></header>
+  <header class="addon-heading"><div class="addon-name"><img src="icons/icon-48.png" alt="">ZNote <span>网页采集</span></div><div class="header-actions"><button id="settings" class="icon-link" aria-label="设置与连接" title="设置与连接">⚙</button><button id="library-open" class="icon-link" aria-label="前往 ZNote 知识库" title="前往知识库">↗</button></div></header>
   <nav class="addon-tabs" data-panel-tabs aria-label="采集工具"><button data-panel="collect-panel">采集</button><button data-panel="tasks-panel">任务 <span id="task-count" hidden></span></button><button data-panel="plugins-panel">插件</button></nav>
-  <div class="destination-row"><label for="destination">保存到</label><select id="destination" disabled><option value="">未分类</option></select><button id="connection-retry" hidden>重连</button></div>
-  <p id="connection-state" role="status"></p>
   <section id="collect-panel">
-    <div class="page-heading"><div><h1 id="page-title">当前页面</h1><span id="site-name">读取中…</span></div><span id="capture-help"></span></div>
+    <div class="capture-card">
+    <div id="page-blocked" hidden><h1>从链接采集</h1><p>此页面无法直接采集。可粘贴作品链接继续。</p></div>
+    <div id="page-entry" class="page-heading"><div><span id="site-name">读取中…</span><h1 id="page-title">当前页面</h1></div><span id="capture-help"></span></div>
     <p data-help-for="capture-help" data-help-label="当前页面采集">采集当前作品会解析图片、视频及来源，图组正文保存到备注；平台登录或验证可能影响结果。嗅探媒体可查找页面实际加载的视频。保存正文会打开可编辑的图文笔记。截图可选择框选区域或整个可见页面。</p>
-    <button id="current-capture" class="primary main-capture"><span>采集当前作品</span><span aria-hidden="true">＋</span></button>
-    <div class="tools"><button id="discover">嗅探媒体</button><button id="article">保存正文</button></div>
-    <div class="screenshot-tools"><button id="capture-region">框选截图</button><button id="capture">可见页面截图</button></div>
+    <div class="destination-row"><label for="destination">保存到</label><select id="destination" disabled><option value="">未分类</option></select><button id="connection-retry" hidden>重连</button></div>
+    <p id="connection-state" role="status"></p>
+    <button id="current-capture" class="primary main-capture"><span>采集当前作品</span><span aria-hidden="true">↗</span></button>
+    </div>
+    <div class="quick-tools">
+      <button id="discover">嗅探媒体</button><button id="article">保存正文</button>
+      <button id="capture-region">框选截图</button><button id="capture">可见页面截图</button>
+    </div>
+    <p id="region-error" role="alert" hidden></p>
     <details class="link-capture"><summary>粘贴链接采集</summary><div class="disclosure-body"><label for="gallery-link">作品链接或分享文字</label><textarea id="gallery-link" rows="2" placeholder="粘贴分享文字或作品链接"></textarea><button id="gallery-capture" class="primary">获取图组并保存</button></div></details>
-    <details class="more-tools"><summary>更多工具</summary><div class="disclosure-body"><button id="video">单独解析平台视频</button></div></details>
-    <div class="site-control" aria-label="当前网站媒体采集设置"><p id="site-status" role="status"></p><button id="site-toggle" aria-pressed="false">禁用此网址</button></div>
+    <details class="more-tools"><summary>更多工具</summary><div class="disclosure-body"><button id="video">单独解析平台视频</button><div class="site-control" aria-label="当前网站媒体采集设置"><p id="site-status" role="status"></p><button id="site-toggle" aria-pressed="false">禁用此网址</button></div></div></details>
   </section>
   <section id="tasks-panel" hidden>
     <div class="section-heading"><h2>最近任务</h2><span id="task-help"></span></div>
-    <p data-help-for="task-help" data-help-label="任务记录">显示最近的作品采集、平台视频、截图和本页后台媒体任务。关闭弹窗不会中断服务器任务。这里显示真实状态，失败时可重试；更早的作品任务可在 ZNote 采集记录查看。</p>
+    <p data-help-for="task-help" data-help-label="任务记录">查看各网页提交的作品、平台视频、截图和后台媒体任务。关闭弹窗后任务继续处理。还可在知识库查看采集记录。</p>
     <p id="tasks-empty">暂无最近任务</p>
-    <article id="gallery-task" class="task-card" hidden><strong>作品采集</strong><p id="gallery-status" role="status"></p><div class="task-actions"><a id="gallery-open" hidden target="_blank" rel="noreferrer">查看已保存内容 ↗</a><button id="gallery-retry" hidden>重试作品采集</button></div></article>
-    <article id="video-task" class="task-card" hidden><strong>平台视频</strong><p id="video-status" role="status"></p><div class="task-actions"><a id="video-open" hidden target="_blank" rel="noreferrer">查看已保存视频 ↗</a><button id="cancel-video" hidden>取消视频采集</button><button id="video-retry" hidden>重试视频采集</button></div></article>
-    <article id="last-task" class="task-card" hidden><strong>最近结果</strong><p id="status" role="status"></p><a id="open" hidden target="_blank" rel="noreferrer">查看已保存资源 ↗</a></article>
-    <div id="media-task-list"></div>
+    <p id="task-feedback" role="status" hidden></p>
+    <div id="previous-capture-list"></div>
+    <nav id="task-pages" aria-label="下载记录分页" hidden><button id="task-prev">上一页</button><span id="task-page-count"></span><button id="task-next">下一页</button></nav>
   </section>
   <section id="plugins-panel" hidden>
     <div class="section-heading"><h2>网页采集</h2><span class="addon-version" data-addon-version></span></div>
@@ -31,5 +35,4 @@
     <p id="plugin-status" role="status"></p>
     <div class="other-plugins"><h2 id="other-heading">其他插件</h2><p data-help-for="other-heading" data-help-label="其他插件管理">其他插件独立安装与保存连接设置，版本、启停和重新加载由浏览器管理。此处不读取其他扩展的权限或凭据，也不提供私人插件下载。更新时保留原目录与扩展 ID。</p><button data-manage-addons>打开浏览器扩展管理</button></div>
   </section>
-  <footer><span id="shortcut-help">S 下载 · Z 入库</span><button id="settings">设置与连接</button></footer>
-</main><script type="module" src="popup.js"></script><script src="help.js"></script></body></html>
+</main><script src="repeat-confirmation.js"></script><script type="module" src="popup.js"></script><script src="help.js"></script></body></html>

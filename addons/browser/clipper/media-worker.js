@@ -61,6 +61,7 @@ async function process(task) {
     const bundle = await packageHls(resource.url, {
       signal: controller.signal,
       quality: -1,
+      initialManifest: resource.playlist_text,
       onProgress: message => update(task, 'running', message),
     });
     const form = new FormData();

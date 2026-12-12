@@ -1,7 +1,12 @@
 import {MAX_ITEM_TAGS,MAX_TAG_LENGTH} from '../shared/tag-limits.js';
 import { collectionLabel, isCollectionEmoji } from '../shared/collection-labels.js';
 import { collectionEmojiKey, defaultCollectionEmoji } from './collection-emojis.js';
+import { installBrowseCursors } from './browse-cursors.js';
+import { serveHashedWebAssets } from './web-assets.js';
+import { cardIdentity, catalogStats, itemTextFilter } from './catalog-sql.js';
+import { createCatalogPages } from './catalog-pages.js';
 import {typeOrderSchema} from './saved-views.js';
+import {sourceIdentity} from '../shared/source-identity.js';
 import { MAX_IMAGE_BYTES, MAX_PSD_BYTES, compressLargeImage } from './image-limits.js';
 import {localMediaReferences} from '../shared/local-media.js';
 import {appendMessageBlocks} from '../shared/message-blocks.js';
@@ -11,6 +16,7 @@ import { createUndoManager } from './undo.js';
 import { createNoteHistory } from './note-history.js';
 import { registerSavedViews } from './saved-views.js';
 import { registerAlbums } from './albums.js';
+import { registerBatchOrganize } from './batch-organize.js';
 import {registerLocalPlugins} from './local-plugins.js';
 import { registerReadingProgress } from './reading-progress.js';
 import { registerVideoProgress } from './video-progress.js';
@@ -59,6 +65,7 @@ import { createClipperPairing } from './clipper-pair.js';
 import { withSource } from './source.js';
 import { createImportManager } from './imports.js';
 import { createCaptureManager } from './captures.js';
+import { createCaptureInboxReader } from './capture-inbox.js';
 import { captureSettings, saveCaptureSettings } from './capture-settings.js';
 import { registerStreamRoutes } from './streams.js';
 import { registerGroupOrderRoutes } from './group-order.js';
@@ -127,6 +134,8 @@ export function createApp({
   pluginsDir = resolve('plugins'),
 } = {}) {
   const db = openDatabase(dataDir);
+  const catalogPages=createCatalogPages(db);
+  const browseCursor = installBrowseCursors(db);
   const uploadQueue = new WorkQueue(1, 32);
   const noteArchiveQueue = new WorkQueue(1, 8);
   const thumbnailQueue = new WorkQueue(2, 128);
@@ -214,7 +223,7 @@ export function createApp({
     row && {
       ...row,
       bgm:publicBgm(row),
-      group_size: ['image','video'].includes(row.kind)&&row.group_key ? groupSize.get(row.collection_id,row.group_key,row.kind,row.deleted_at?1:0).n : undefined,
+      group_size: ['image','video'].includes(row.kind)&&row.group_key ? row.group_size ?? groupSize.get(row.collection_id,row.group_key,row.kind,row.deleted_at?1:0).n : undefined,
       tags: JSON.parse(row.tags),
       favorite: !!row.favorite,
       album_ids:itemAlbums.all(row.id,row.collection_id).map(entry=>entry.album_id),
@@ -415,30 +424,10 @@ export function createApp({
   const collectionScope = (value, prefix = '') => value === undefined ? { sql: '', args: [] } :
     value === 'unfiled' ? { sql: ` AND ${prefix}collection_id IS NULL`, args: [] } :
     { sql: ` AND ${prefix}collection_id=?`, args: [z.string().max(100).parse(value)] };
-  const cardIdentity = "CASE WHEN kind IN ('image','video') AND NULLIF(group_key,'') IS NOT NULL THEN kind||':group:'||group_key ELSE 'item:'||id END";
-  const countCards = (scope, favorite=false) => db.prepare(`SELECT count(*) n FROM (
-    SELECT 1 FROM items WHERE deleted_at IS NULL${favorite?' AND favorite=1':''}${scope.sql}
-    GROUP BY collection_id, ${cardIdentity}
-  )`).get(...scope.args).n;
   app.get("/api/stats", (req, res) => {
     const scope = collectionScope(req.query.collection);
-    const counts = db
-      .prepare(
-        `SELECT count(*) total, coalesce(sum(kind='image'),0) images, coalesce(sum(kind='video'),0) videos, coalesce(sum(kind='note'),0) notes, coalesce(sum(favorite),0) favorites, coalesce(sum(bytes),0) bytes FROM items WHERE deleted_at IS NULL${scope.sql}`,
-      )
-      .get(...scope.args);
     res.json({
-      ...counts,
-      total_cards: countCards(scope),
-      favorite_cards: countCards(scope,true),
-      image_cards: db.prepare(`SELECT count(*) n FROM (
-        SELECT 1 FROM items WHERE deleted_at IS NULL AND kind='image'${scope.sql}
-        GROUP BY collection_id, CASE WHEN group_key IS NULL OR group_key='' THEN 'item:'||id ELSE 'group:'||group_key END
-      )`).get(...scope.args).n,
-      video_cards: db.prepare(`SELECT count(*) n FROM (
-        SELECT 1 FROM items WHERE deleted_at IS NULL AND kind='video'${scope.sql}
-        GROUP BY collection_id, CASE WHEN group_key IS NULL OR group_key='' THEN 'item:'||id ELSE 'group:'||group_key END
-      )`).get(...scope.args).n,
+      ...db.prepare(catalogStats(scope.sql)).get(...scope.args),
       collections: db.prepare("SELECT count(*) n FROM collections").get().n,
       trash: db
         .prepare(`SELECT count(*) n FROM items WHERE deleted_at IS NOT NULL${scope.sql}`)
@@ -451,10 +440,13 @@ export function createApp({
 
   app.get("/api/collections", (req, res) => {
     const rows = db.prepare(
-          `SELECT c.*, COALESCE(s.value,'') AS emoji,
-            (SELECT count(*) FROM items i WHERE i.collection_id=c.id AND deleted_at IS NULL) count,
-            (SELECT count(DISTINCT ${cardIdentity}) FROM items WHERE collection_id=c.id AND deleted_at IS NULL) card_count
-            FROM collections c LEFT JOIN settings s ON s.key='collection_emoji:'||c.id ORDER BY c.created_at`,
+          `WITH cards AS (
+            SELECT collection_id,count(*) members FROM items WHERE deleted_at IS NULL AND collection_id IS NOT NULL
+            GROUP BY collection_id,${cardIdentity}
+          ), totals AS (SELECT collection_id,sum(members) count,count(*) card_count FROM cards GROUP BY collection_id)
+          SELECT c.*,COALESCE(s.value,'') AS emoji,coalesce(totals.count,0) count,coalesce(totals.card_count,0) card_count
+          FROM collections c LEFT JOIN settings s ON s.key='collection_emoji:'||c.id
+          LEFT JOIN totals ON totals.collection_id=c.id ORDER BY c.created_at`,
         ).all().map(collectionView);
     // The installed Android capture panel displays the catalogue's name field
     // directly. Its native HTTP client is separate from the editable web UI.
@@ -499,10 +491,15 @@ export function createApp({
     res.status(204).end();
   });
   registerTags({app,db,collectionScope});
+  db.function('znote_source_key',{deterministic:true},value => sourceIdentity(value)?.key ?? null);
+  db.function('znote_source_id',{deterministic:true},value => sourceIdentity(value)?.id ?? null);
+  const summaryProjection = db.prepare('PRAGMA table_info(items)').all()
+    .map(({name}) => name === 'content' ? "CASE WHEN kind='note' THEN substr(content,1,1000) ELSE '' END AS content" : name)
+    .join(',') + ',length(content) AS content_length';
   app.get("/api/items", (req, res) => {
     const q = z
       .object({
-        q: z.string().max(200).optional(),
+        q: z.string().max(4096).refine(value => value.length<=200 || sourceIdentity(value)!==null).optional(),
         kind: z.enum(["note", "image", "video"]).optional(),
         collection: z.string().optional(),
         tag: z.string().optional(),
@@ -520,6 +517,7 @@ export function createApp({
         anchor: z.string().max(100).optional(),
         summary: z.enum(['true', 'false']).default('false'),
         cursor: z.coerce.number().int().nonnegative().optional(),
+        collection_cursor: z.coerce.number().int().nonnegative().optional(),
         gallery: z.enum(['true', 'false']).default('false'),
         gallery_scope: z.enum(['all', 'singles']).default('all'),
         grouped: z.enum(['true','false']).default('false'),
@@ -527,17 +525,31 @@ export function createApp({
       })
       .parse(req.query);
     const listCursor = db.prepare('SELECT COALESCE(MAX(id),0) cursor FROM events').get().cursor;
-    if (q.cursor !== undefined && q.cursor !== listCursor) throw fail(409, '内容已变化，请刷新后继续浏览');
+    const collectionCursor = !q.album ? browseCursor(q.collection) : undefined;
+    const [expected, current] = collectionCursor !== undefined && q.collection_cursor !== undefined
+      ? [q.collection_cursor, collectionCursor] : [q.cursor, listCursor];
+    if (expected !== undefined && expected !== current) throw fail(409, '内容已变化，请刷新后继续浏览');
     const where = [
       q.trash === "true" ? "deleted_at IS NOT NULL" : "deleted_at IS NULL",
     ];
     const args = [];
     if (q.q) {
-      const groupSearch=q.grouped==='true'?"group_title LIKE ?":"group_manual=1 AND group_key NOT LIKE 'note:%' AND group_title LIKE ?";
-      where.push([...q.q].length >= 3
-        ? `(rowid IN (SELECT rowid FROM items_search WHERE title LIKE ? UNION SELECT rowid FROM items_search WHERE content LIKE ? UNION SELECT rowid FROM items_search WHERE tags LIKE ?) OR (${groupSearch}))`
-        : `(title LIKE ? OR content LIKE ? OR tags LIKE ? OR (${groupSearch}))`);
-      args.push(...Array(4).fill(`%${q.q}%`));
+      const search = [];
+      const exactId = q.q.match(/^id:\s*(\d{5,40}|BV[\da-zA-Z]+|av\d+)$/i)?.[1];
+      if(q.q.length<=200 && !exactId){
+        const filter = itemTextFilter(q.q, q.grouped==='true');
+        search.push(filter.sql);
+        args.push(...filter.args);
+      }
+      const source = sourceIdentity(q.q);
+      if (source) {
+        search.push('znote_source_key(source_url)=?');
+        args.push(source.key);
+      } else if (exactId || /^(?:\d{5,40}|BV[\da-zA-Z]+|av\d+)$/.test(q.q)) {
+        search.push('znote_source_id(source_url)=?');
+        args.push(exactId || q.q);
+      }
+      where.push('('+search.join(' OR ')+')');
     }
     if (q.kind) {
       where.push("kind=?");
@@ -606,22 +618,46 @@ export function createApp({
       const galleryArgs = q.kind ? args : [...args, galleryKind];
       return res.json({ ids: db.prepare(`SELECT id FROM items WHERE ${galleryClause} ORDER BY ${q.group_key ? 'COALESCE(group_order,group_index), group_index, id' : sort}`).all(...galleryArgs).map(item => item.id) });
     }
-    const projection = q.summary === 'true'
-      ? db.prepare('PRAGMA table_info(items)').all().map(({name}) => name === 'content' ? "CASE WHEN kind='note' THEN substr(content,1,1000) ELSE '' END AS content" : name).join(',') + ',length(content) AS content_length'
-      : '*';
-    const listSerialize = row => q.summary === 'true' ? { ...serialize(row), summary: true } : serialize(row);
-    const groupedQuery = `SELECT ${projection}, MIN(COALESCE(group_order,group_index)) AS first_group_index, count(*) AS group_count FROM items WHERE ${clause} GROUP BY collection_id, ${cardIdentity}`;
+    const projection = q.summary === 'true' ? summaryProjection : 'items.*';
+    // With no member-level filter, the count already computed for the card
+    // is its full group size. Filtered cards still need the unfiltered count.
+    const wholeGroups = q.grouped === 'true' && !q.q && !q.tag && !q.tags && q.favorite !== 'true' && !q.album;
+    const listSerialize = row => {
+      const item = serialize(wholeGroups ? {...row, group_size:row.group_count} : row);
+      return q.summary === 'true' ? {...item, summary:true} : item;
+    };
+    const cardRows = `SELECT rowid AS representative, MIN(COALESCE(group_order,group_index)) AS first_group_index,
+      count(*) AS group_count FROM items WHERE ${clause} GROUP BY collection_id, ${cardIdentity}`;
+    if(!q.album && (q.grouped==='true' || q.q)){
+      const page=catalogPages({clause,args,sort,cardRows:q.grouped==='true'?cardRows:null,
+        projection,limit:q.limit,offset:q.offset,anchor:q.anchor});
+      if(page)return res.json({items:page.rows.map(listSerialize),total:page.total,offset:page.offset,
+        limit:q.limit,event_cursor:listCursor,collection_cursor:collectionCursor});
+    }
     let offset = q.offset;
     if (q.anchor) {
       // Seek within the same filtered and grouped result, never fetch every
       // preceding page merely to restore a browser's reading position.
-      const source = q.grouped === 'true' ? groupedQuery : `SELECT * FROM items WHERE ${clause}`;
-      const position = db.prepare(`SELECT position FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY ${sort}) - 1 AS position FROM (${source}) AS items) WHERE id=?`).get(...args, q.anchor)?.position;
+      const source = q.grouped === 'true'
+        ? `FROM (${cardRows}) AS cards JOIN items ON items.rowid=cards.representative`
+        : `FROM items WHERE ${clause}`;
+      const position = db.prepare(`SELECT position FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY ${sort}) - 1 AS position ${source}) WHERE id=?`).get(...args, q.anchor)?.position;
       offset = position === undefined ? 0 : Math.floor(position / q.limit) * q.limit;
     }
     if(q.grouped==='true') {
-      const grouped=groupedQuery;
-      return res.json({items:db.prepare(`${grouped} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(...args,q.limit,offset).map(listSerialize),total:db.prepare(`SELECT count(*) n FROM (${grouped})`).get(...args).n,offset,limit:q.limit,event_cursor:listCursor});
+      // Find covers and counts together, and load note text only for the requested page.
+      const rows = db.prepare(`WITH cards AS MATERIALIZED (${cardRows}),
+        page AS MATERIALIZED (
+          SELECT cards.* FROM cards JOIN items ON items.rowid=cards.representative
+          ORDER BY ${sort} LIMIT ? OFFSET ?
+        )
+        SELECT ${projection}, page.first_group_index, page.group_count, totals.result_total
+        FROM (SELECT count(*) AS result_total FROM cards) AS totals
+        LEFT JOIN page ON true LEFT JOIN items ON items.rowid=page.representative
+        ORDER BY ${sort}`).all(...args, q.limit, offset);
+      // The left join supplies a total even when the requested page is empty.
+      const items = rows.filter(row => row.id !== null).map(({result_total, ...row}) => listSerialize(row));
+      return res.json({items,total:rows[0].result_total,offset,limit:q.limit,event_cursor:listCursor,collection_cursor:collectionCursor});
     }
     res.json({
       items: db
@@ -635,7 +671,8 @@ export function createApp({
         .get(...args).n,
       offset,
       limit: q.limit,
-      event_cursor: db.prepare('SELECT COALESCE(MAX(id),0) cursor FROM events').get().cursor,
+      event_cursor: listCursor,
+      collection_cursor: collectionCursor,
     });
   });
   const insert = (input, image = null, fixedId = null, onCommit = () => {}) => {
@@ -795,36 +832,7 @@ export function createApp({
       return {...serialize(getItem(anchor.id)),moved_count:group.length};
     });res.json({...result,undo:receipt});
   });
-  app.post('/api/items/batch-organize', (req, res) => {
-    const input = z.object({
-      items: z.array(z.object({ id: z.string(), version: z.number().int().positive() })).min(1).max(10000),
-      collection_id: z.string().nullable().optional(), favorite: z.boolean().optional(),
-    }).refine(v => v.collection_id !== undefined || v.favorite !== undefined).parse(req.body);
-    if (new Set(input.items.map(i => i.id)).size !== input.items.length) throw fail(400, '内容 ID 不可重复');
-    if (input.collection_id !== undefined) validateCollection(input.collection_id);
-    const {result,undo:receipt} = undo.run(req,'批量整理',() => {
-      const originals=input.items.map(value=>{const old=getItem(value.id);if(old.deleted_at||old.version!==value.version)throw fail(409,'部分内容已被修改或删除，请刷新后重试');return old;});
-      if(input.collection_id!==undefined){
-        const selectedIds=new Set(originals.map(row=>row.id)),groups=new Map(originals.filter(row=>row.kind==='image'&&row.group_key?.startsWith('note:')).map(row=>[row.group_key,row]));
-        for(const [key,page] of groups){
-          const note=db.prepare("SELECT * FROM items WHERE id=? AND kind='note' AND deleted_at IS NULL AND collection_id IS ?").get(key.slice(5),page.collection_id);
-          if(note&&!selectedIds.has(note.id)&&note.collection_id!==input.collection_id&&db.prepare("SELECT id FROM items WHERE group_key=? AND collection_id IS ? AND deleted_at IS NULL").all(key,page.collection_id).every(row=>selectedIds.has(row.id))){
-            db.prepare('UPDATE items SET collection_id=?,version=version+1,updated_at=? WHERE id=?').run(input.collection_id,now(),note.id);event('item.updated',note.id);
-          }
-        }
-        for(const old of originals)if(old.kind==='note')moveNotePages(old,input.collection_id);
-      }
-      return originals.map(old => {
-      const target = input.collection_id === undefined ? old.collection_id : input.collection_id;
-      if (old.hash && target !== old.collection_id && mediaCollision(old,target))
-        throw fail(409, '目标知识库已有同一图片；请保留独立记录或先整理目标条目');
-      db.prepare('UPDATE items SET collection_id=?,favorite=?,updated_at=?,version=version+1 WHERE id=?')
-        .run(target, input.favorite === undefined ? old.favorite : +input.favorite, now(), old.id);
-      event('item.updated', old.id);
-      return serialize(getItem(old.id));
-    });});
-    res.json({ items: result, undo: receipt });
-  });
+  registerBatchOrganize({app,db,fail,getItem,validateCollection,mediaCollision,runUndo:(...args)=>undo.run(...args),now,event,serialize,maxTags:MAX_ITEM_TAGS});
   app.post('/api/items/batch-trash', (req, res) => {
     const input = z.object({ items: z.array(z.object({id:z.string(),version:z.number().int().positive()})).min(1).max(10000),
       collection_id:z.string().nullable(), restore:z.boolean().default(false) }).parse(req.body);
@@ -1171,21 +1179,25 @@ export function createApp({
     return { ...serialize(existing), duplicate: true };
   }
   const videoQueue = new WorkQueue(1, 8);
-  const saveVideo = (file, fields) => videoQueue.run(randomUUID(), async () => {
+  const saveVideo = (file, fields, fixedId = null) => videoQueue.run(randomUUID(), async () => {
         let tags; try { tags = fields.tags ? JSON.parse(fields.tags) : []; } catch { throw fail(400, '标签必须是 JSON 数组'); }
         const input = itemInput.parse({ ...fields, title: fields.title || filenameText(file.originalname), tags, collection_id: fields.collection_id || null });
         validateCollection(input.collection_id);
         await validateVideoPayload(file.path);
         const media = await probeVideo(file.path), digest = await fileDigest(file.path);
         if (digest.bytes > MAX_VIDEO_BYTES) throw fail(413, '视频超过 500 MB');
-        const existing = db.prepare('SELECT * FROM items WHERE hash=? AND collection_id IS ? ORDER BY deleted_at IS NOT NULL').get(digest.hash, input.collection_id);
+        // Capture groups can reference the same file in multiple works/pages.
+        // Preserve their member identities without writing another original.
+        const existing = fixedId && input.group_key
+          ? db.prepare('SELECT * FROM items WHERE hash=? AND collection_id IS ? AND group_key=? AND group_index=? ORDER BY deleted_at IS NOT NULL').get(digest.hash,input.collection_id,input.group_key,input.group_index)
+          : db.prepare('SELECT * FROM items WHERE hash=? AND collection_id IS ? ORDER BY deleted_at IS NOT NULL').get(digest.hash, input.collection_id);
         if (existing?.deleted_at) throw fail(409, '此视频已在当前知识库的回收站，请先恢复');
         if (existing) return sourceDuplicate(existing, input);
         const shared = db.prepare('SELECT * FROM items WHERE hash=?').get(digest.hash);
-        if (shared) return { ...insert(input, imageReference(shared)), shared: true };
+        if (shared) return { ...insert(input, imageReference(shared), fixedId), shared: true };
         const key = randomUUID() + '.' + media.extension;
         await copyFile(file.path, join(dataDir, 'media', key), 1);
-        try { return insert(input, { kind: 'video', key, mime: media.mime, bytes: digest.bytes, storedBytes: digest.bytes, width: media.width, height: media.height, hash: digest.hash, codec: 'identity', codecName: media.codec, duration: media.duration }); }
+        try { return insert(input, { kind: 'video', key, mime: media.mime, bytes: digest.bytes, storedBytes: digest.bytes, width: media.width, height: media.height, hash: digest.hash, codec: 'identity', codecName: media.codec, duration: media.duration },fixedId); }
         catch (e) { await unlink(join(dataDir, 'media', key)).catch(() => {}); throw e; }
       });
   const videoUpload = multer({ dest: join(dataDir, 'uploads'), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 8, fieldSize: 512000 } });
@@ -1196,17 +1208,27 @@ export function createApp({
       res.status(item.duplicate ? 200 : 201).json(item);
     } finally { await unlink(req.file.path).catch(() => {}); }
   });
-  const imports = createImportManager({ dataDir, ...importOptions, save: (file, input) => {
+  const imports = createImportManager({ dataDir, db, ...importOptions, save: (file, input) => {
     if (snapshotting) throw fail(409, '正在导出完整备份，请稍后重新采集');
     return maintenance.work(() => saveVideo(file, { ...input, tags: JSON.stringify(input.tags) }));
   } });
   const bgm=createBgmManager({app,db,dataDir,transaction,event,getItem,serialize,maintenance,queue:uploadQueue,filenameText});
   const captures = createCaptureManager({db,dataDir,validateCollection,work:operation=>maintenance.work(operation),saveBgm:bgm.saveCapture,
     exists:id=>db.prepare('SELECT * FROM items WHERE id=?').get(id),
+    findVideo:(group,index,collection)=>db.prepare("SELECT id FROM items WHERE group_key=? AND group_index=? AND collection_id IS ? AND kind='video' ORDER BY deleted_at IS NOT NULL LIMIT 1").get(group,index,collection),
     saveImage:(buffer,{id,...fields})=>saveAsset({buffer,originalname:fields.title,size:buffer.length},{...fields,tags:JSON.stringify(fields.tags)},id),
     saveNote:({id,...fields})=>insert(itemInput.parse(fields),null,id),
-    saveVideo:(file,fields)=>saveVideo(file,{...fields,tags:JSON.stringify(fields.tags)}),...captureOptions});
-  app.get('/api/captures',(req,res)=>res.json({jobs:captures.list()}));
+    saveVideo:(file,fields,fixedId)=>saveVideo(file,{...fields,tags:JSON.stringify(fields.tags)},fixedId),...captureOptions});
+  app.get('/api/captures',(req,res)=>{
+    if(req.query.source!==undefined)return res.json({job:captures.findRepeat({text:req.query.source,collection_id:req.query.collection_id??null})});
+    if(req.query.history==='true' && req.query.limit!==undefined){
+      const page=z.object({limit:z.coerce.number().int().min(1).max(250),after:z.string().max(160).default(''),since:z.string().max(80).optional()}).parse(req.query);
+      return res.json(captures.page(page.since,page.after,page.limit));
+    }
+    return res.json({jobs:captures.list({history:req.query.history==='true'})});
+  });
+  const captureInboxHistory=createCaptureInboxReader(dataDir);
+  app.get('/api/captures/inbox',async(req,res)=>res.json(await captureInboxHistory({refreshRemote:req.query.refresh==='true'})));
   app.post('/api/captures',(req,res)=>res.status(202).json(captures.add(req.body)));
   app.post('/api/captures/resolve',async(req,res)=>res.json({plan:await captures.resolve(req.body)}));
   app.get('/api/captures/:id',(req,res)=>res.json(captures.get(req.params.id)));
@@ -1269,8 +1291,10 @@ export function createApp({
     res.set('Cache-Control', 'private, no-cache');
     res.type('image/webp').send(buffer);
   });
+  const thumbnailItem = db.prepare('SELECT kind,hash,mime,duration,file_key,storage_codec FROM items WHERE id=?');
   app.get("/media/:id/:variant", async (req, res) => {
-    const item = getItem(req.params.id);
+    const item = req.params.variant === 'thumbnail' ? thumbnailItem.get(req.params.id) : getItem(req.params.id);
+    if (!item) throw fail(404, "内容不存在");
     if(req.params.variant==='bgm'){
       const track=itemBgm(item);if(!track)throw fail(404,'此内容没有配乐');
       res.set('Cache-Control','private, no-cache');return serveVideo(req,res,dataDir,track);
@@ -1296,14 +1320,25 @@ export function createApp({
       return serveVideo(req, res, dataDir, item);
     }
     if (req.params.variant === "thumbnail") {
-      let buffer = previewCache.get(item.hash);
+      // Validate the browser's private copy after authentication and the item
+      // lookup, before reading an original or scheduling an image/video decode.
+      // Bump the representation version when changing the thumbnail recipe.
+      const etag = item.hash && `W/"${hash(JSON.stringify(['thumbnail-v1', item.hash, item.mime, item.kind, item.kind === 'video' ? item.duration : null]))}"`;
+      if (etag && req.headers['if-none-match'] && req.headers['if-none-match'] !== '*') {
+        res.set('ETag', etag);
+        if (req.fresh) return res.status(304).end();
+        res.removeHeader('ETag'); // Decode errors must not carry an image validator.
+      }
+      const key = item.hash || `file:${item.file_key}`;
+      let buffer = previewCache.get(key);
       if (!buffer) {
-        buffer = await thumbnailQueue.run(item.hash, async () => {
+        buffer = await thumbnailQueue.run(key, async () => {
           const result = await (item.kind==='video'?videoThumbnail:thumbnail)(dataDir, item);
-          cachePreview(item.hash, result);
+          cachePreview(key, result);
           return result;
         });
-      } else cachePreview(item.hash, buffer);
+      } else cachePreview(key, buffer);
+      if (etag) res.set('ETag', etag);
       res.type("image/webp").send(buffer);
     } else {
       if (item.mime === PSD_MIME) res.attachment(`${item.title.replace(/\.psd$/i, '')}.psd`);
@@ -1336,7 +1371,10 @@ export function createApp({
     res.status(204).end();
   });
   app.get("/api/events", (req, res) => {
-    if (req.query.latest === 'true') return res.json({ events: [], cursor: db.prepare('SELECT COALESCE(MAX(id),0) cursor FROM events').get().cursor });
+    if (req.query.latest === 'true') return res.json({
+      events: [], cursor: db.prepare('SELECT COALESCE(MAX(id),0) cursor FROM events').get().cursor,
+      collection_cursor: browseCursor(z.string().optional().parse(req.query.collection)),
+    });
     const after = z.coerce
       .number()
       .int()
@@ -1364,7 +1402,7 @@ export function createApp({
   const webhooks = createWebhookManager({ db, maintenance, ...webhookOptions });
   registerWebhookRoutes(app, webhooks, admin);
   registerClipper(app);
-  const backups = createBackupManager({ db, dataDir, maintenance, afterRestore: () => { captures.recover(); exportJobs.clear(); trash.repairReferences(); noteHistory?.seed(); }, beforeRestore: async () => { await captures.cancelAll(); await imports.cancelAll(); await webhooks.idle(); }, clearCache: () => { previewCache.clear(); previewBytes = 0; }, ...backupOptions });
+  const backups = createBackupManager({ db, dataDir, maintenance, afterRestore: () => { captures.recover(); imports.recover(); exportJobs.clear(); trash.repairReferences(); noteHistory?.seed(); }, beforeRestore: async () => { await captures.cancelAll(); await imports.cancelAll(); await webhooks.idle(); }, clearCache: () => { previewCache.clear(); previewBytes = 0; }, ...backupOptions });
   registerBackupRoutes(app, backups, admin, dataDir);
   const trash=createTrashManager({app,db,dataDir,transaction,event,maintenance,clearCache:()=>{previewCache.clear();previewBytes=0;},...trashOptions});
   const undo=createUndoManager({app,db,transaction,event,mediaCollision,clearCache:()=>{previewCache.clear();previewBytes=0;}});
@@ -1421,6 +1459,7 @@ export function createApp({
   registerWeixinRoutes(app,admin,weixin);
   registerWeixinNotificationRoutes(app,admin,weixinNotifications);
   app.use("/api", (req, res) => res.status(404).json({ error: "接口不存在" }));
+  app.use(serveHashedWebAssets(staticDir));
   app.use(express.static(staticDir));
   app.get("/", (req, res) => res.sendFile(resolve(staticDir, "index.html")));
   app.use((err, req, res, next) => {
@@ -1449,6 +1488,7 @@ export function createApp({
     const status = err.status || 500;
     if (status >= 500) console.error("Request failed:", err.code || err.name);
     res.status(status).json({
+      ...(err.moveConflicts ? { move_conflicts: err.moveConflicts } : {}),
       error:
         status >= 500 && !err.publicMessage
           ? "服务器处理失败，请检查服务日志和存储空间"

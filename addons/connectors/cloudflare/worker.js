@@ -42,8 +42,8 @@ async function connectorAuth(request,env){
  const value=request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1]||'';
  const a=await hash(value),b=await hash(env.CONNECTOR_SECRET);let mismatch=0;for(let i=0;i<a.length;i++)mismatch|=a.charCodeAt(i)^b.charCodeAt(i);if(mismatch)fail(401,'连接器授权无效');
 }
-async function inboxHistory(db,now){
- const {results}=await db.prepare("SELECT id,status,title,message,source_url,created,updated,local_id,attempt,json_extract(input,'$.collection_id') collection_id FROM relay_jobs WHERE owner='library' ORDER BY CASE WHEN status IN ('queued','running','failed') THEN 0 ELSE 1 END,updated DESC LIMIT 50").all();
+async function inboxHistory(db,now,limit=50){
+ const {results}=await db.prepare("SELECT id,status,title,message,source_url,created,updated,local_id,attempt,json_extract(input,'$.collection_id') collection_id FROM relay_jobs WHERE owner='library' ORDER BY CASE WHEN status IN ('queued','running') THEN 0 WHEN status='failed' THEN 1 ELSE 2 END,updated DESC LIMIT ?").bind(limit).all();
  const seen=await db.prepare("SELECT value FROM relay_meta WHERE key='seen'").first();
  return {synced_at:new Date(now).toISOString(),collector_online:now-Number(seen?.value||0)<180000,jobs:results.map(row=>({
   id:row.id,local_id:row.local_id,status:row.status,title:row.title,message:row.message,source_url:row.source_url,
@@ -64,7 +64,7 @@ async function route(request,env){
  if(request.method==='GET'&&path==='/api/auth/status')return json({configured:true});
  if(path.startsWith('/connector/')){
   await connectorAuth(request,env);const input=await body(request);
-  if(request.method==='GET'&&path==='/connector/history')return json(await inboxHistory(db,now));
+  if(request.method==='GET'&&path==='/connector/history')return json(await inboxHistory(db,now,200));
   if(request.method==='POST'&&path==='/connector/pair'){
    if(typeof input.code!=='string'||!/^[a-zA-Z0-9_-]{16,80}$/.test(input.code))fail(400,'连接码格式无效');
    await db.batch([db.prepare('DELETE FROM relay_pairs WHERE expires<?').bind(now),db.prepare('DELETE FROM relay_tokens WHERE expires<?').bind(now),db.prepare('INSERT INTO relay_pairs(hash,expires) VALUES(?,?)').bind(await hash(input.code),now+PAIR_TTL)]);return json({expires_at:new Date(now+PAIR_TTL).toISOString()});
@@ -87,7 +87,7 @@ async function route(request,env){
    if(writes[sweepIndex].meta.changes)await db.batch([db.prepare("DELETE FROM relay_jobs WHERE status='completed' AND updated<?").bind(now-7*86400000),db.prepare('DELETE FROM relay_tokens WHERE expires<?').bind(now),db.prepare('DELETE FROM relay_attempts WHERE expires<?').bind(now)]);
    let job=null;if(input.can_claim===true){job=await db.prepare("UPDATE relay_jobs SET lease=?,lease_until=? WHERE id=(SELECT id FROM relay_jobs WHERE status IN ('queued','running') AND lease_until<? ORDER BY created LIMIT 1) RETURNING *").bind(secret(),now+120000,now).first();}
    const result={job:job?{...publicJob(job),input:JSON.parse(job.input),lease:job.lease,local_id:job.local_id}:null};
-   if(input.include_history===true)result.history=await inboxHistory(db,now);
+   if(input.include_history===true)result.history=await inboxHistory(db,now,input.history_limit===200?200:50);
    return json(result);
   }
   fail(404,'连接器接口不存在');
@@ -111,20 +111,25 @@ async function route(request,env){
  // One inbox belongs to one ZNote library. All paired devices share its jobs,
  // just as they share the library's collections; this is not multi-tenancy.
  const owner='library';
- if(request.method==='GET'&&path==='/api/captures'){const rows=await db.prepare('SELECT * FROM relay_jobs WHERE owner=? ORDER BY created DESC LIMIT 50').bind(owner).all();return json({jobs:rows.results.map(publicJob)});}
+ if(request.method==='GET'&&path==='/api/captures'){
+  const offset=Number(url.searchParams.get('offset')||0);
+  if(!Number.isSafeInteger(offset)||offset<0)fail(400,'分页位置无效');
+  const {results}=await db.prepare("SELECT * FROM relay_jobs WHERE owner=? ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END,updated DESC,id DESC LIMIT 51 OFFSET ?").bind(owner,offset).all();
+  return json({jobs:results.slice(0,50).map(publicJob),...(results.length>50?{next:offset+50}:{})});
+ }
  if(request.method==='POST'&&path==='/api/captures'){
   const {input,requestId,source}=captureInput(await body(request));
   const found=await db.prepare('SELECT * FROM relay_jobs WHERE owner=? AND request_id=?').bind(owner,requestId).first();
   if(found){if(found.input!==JSON.stringify(input))fail(409,'这次分享编号已用于其他内容');return json(publicJob(found),202);}
-  const count=await db.prepare("SELECT count(*) n FROM relay_jobs WHERE status<>'completed'").first();if(count.n>=200)fail(429,'远程待处理任务已满，请先处理失败记录');
-  const id=crypto.randomUUID();await db.prepare('INSERT INTO relay_jobs(id,owner,request_id,input,source_url,title,status,message,created,updated) VALUES(?,?,?,?,?,?,\'queued\',?,?,?) ON CONFLICT(owner,request_id) DO NOTHING').bind(id,owner,requestId,JSON.stringify(input),source,source,'链接已接收，等待开发机采集',now,now).run();const saved=await db.prepare('SELECT * FROM relay_jobs WHERE owner=? AND request_id=?').bind(owner,requestId).first();if(saved.input!==JSON.stringify(input))fail(409,'这次分享编号已用于其他内容');return json(publicJob(saved),202);
+
+  const id=crypto.randomUUID();await db.prepare('INSERT INTO relay_jobs(id,owner,request_id,input,source_url,title,status,message,created,updated) SELECT ?,?,?,?,?,?,\'queued\',?,?,? WHERE (SELECT count(*) FROM relay_jobs WHERE status IN (\'queued\',\'running\'))<200 ON CONFLICT(owner,request_id) DO NOTHING').bind(id,owner,requestId,JSON.stringify(input),source,source,'链接已接收，等待开发机采集',now,now).run();const saved=await db.prepare('SELECT * FROM relay_jobs WHERE owner=? AND request_id=?').bind(owner,requestId).first();if(!saved)fail(429,"远程采集队列已满，请等待处理后重试");if(saved.input!==JSON.stringify(input))fail(409,'这次分享编号已用于其他内容');return json(publicJob(saved),202);
  }
  const match=path.match(/^\/api\/captures\/([a-f0-9-]{36})(\/retry)?$/);
  if(match){
   const job=await db.prepare('SELECT * FROM relay_jobs WHERE id=? AND owner=?').bind(match[1],owner).first();if(!job)fail(404,'采集任务不存在');
   if(request.method==='GET'&&!match[2])return json(publicJob(job));
-  if(request.method==='POST'&&match[2]){if(job.status!=='failed')fail(409,'只有失败任务可以重试');const raw=await body(request),input=JSON.parse(job.input);if(raw.browser_pixiv!==undefined)input.browser_pixiv=normalizePixivPost(raw.browser_pixiv,job.source_url);const row=await db.prepare("UPDATE relay_jobs SET input=?,status='queued',message='等待开发机重试',attempt=attempt+1,lease=NULL,lease_until=0,updated=? WHERE id=? AND status='failed' RETURNING *").bind(JSON.stringify(input),now,job.id).first();if(!row)fail(409,'任务状态已变化');return json(publicJob(row),202);}
-  if(request.method==='DELETE'&&!match[2]){if(!['failed','completed'].includes(job.status))fail(409,'请等待任务结束后移除记录');await db.prepare('DELETE FROM relay_jobs WHERE id=? AND owner=?').bind(job.id,owner).run();return json({removed:true});}
+  if(request.method==='POST'&&match[2]){if(job.status!=='failed')fail(409,'只有失败任务可以重试');const raw=await body(request),input=JSON.parse(job.input);if(raw.browser_pixiv!==undefined)input.browser_pixiv=normalizePixivPost(raw.browser_pixiv,job.source_url);const row=await db.prepare("UPDATE relay_jobs SET input=?,status='queued',message='等待开发机重试',attempt=attempt+1,lease=NULL,lease_until=0,updated=? WHERE id=? AND status='failed' AND (SELECT count(*) FROM relay_jobs WHERE status IN ('queued','running'))<200 RETURNING *").bind(JSON.stringify(input),now,job.id).first();if(!row){if((await db.prepare('SELECT status FROM relay_jobs WHERE id=?').bind(job.id).first())?.status==='failed')fail(429,'远程采集队列已满，请等待处理后重试');fail(409,'任务状态已变化')};return json(publicJob(row),202);}
+  if(request.method==='DELETE'&&!match[2]){if(!['failed','completed'].includes(job.status))fail(409,'请等待任务结束后移除记录');if(!(await db.prepare("DELETE FROM relay_jobs WHERE id=? AND owner=? AND status IN ('failed','completed')").bind(job.id,owner).run()).meta.changes)fail(409,'任务状态已变化');return json({removed:true});}
  }
  if(request.method==='POST'&&['/api/assets','/api/videos'].includes(path))fail(413,'远程采集入口只接收分享链接，不接收图片或视频文件');
  fail(404,'此入口用于远程采集链接，知识库原文件仍保存在开发机');

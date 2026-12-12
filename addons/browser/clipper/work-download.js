@@ -3,17 +3,19 @@ import {readPlayableVideo} from './video-fetch.js';
 import {imageFilename} from './gallery-download.js';
 
 export async function downloadWork(resource, config, download, progress, dependencies = {}) {
-  const resolve=dependencies.resolve || (async()=> (await api('/api/captures/resolve',{
-    method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(65000),
-    body:JSON.stringify({text:resource.text,...(resource.browserHtml?{browser_html:resource.browserHtml}:{}),...(resource.browserPost?{browser_post:resource.browserPost}:{})}),
-  },config)).plan);
+  const resolvePlan=async(body,timeout)=> (await api('/api/captures/resolve',{
+    method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(timeout),
+    body:JSON.stringify(body),
+  },config)).plan;
+  const resolve=dependencies.resolve || (()=>resolvePlan({text:resource.text,defer_images:true,...(resource.browserHtml?{browser_html:resource.browserHtml}:{}),...(resource.browserPost?{browser_post:resource.browserPost}:{}),...(resource.browserHint?{browser_hint:resource.browserHint}:{})},65000));
+  const resolvePage=dependencies.resolvePage || (async page=>(await resolvePlan({text:page,gallery_page:true},55000)).image_candidates[0]);
   await progress('正在解析作品资源…');
   const plan=await resolve();
   const lives=Array.isArray(plan.live_videos)?plan.live_videos.filter(v=>Number.isInteger(v.index)&&v.urls?.length):[];
   const liveIndices=new Set(lives.map(v=>v.index));
   const entries=[];
   if(!resource.videoOnly)for(const [i,url] of (plan.images||[]).entries()){
-    if(!liveIndices.has(i))entries.push({kind:'image',urls:plan.image_candidates?.find(c=>c[0]===url)||[url],index:i});
+    if(!liveIndices.has(i))entries.push({kind:'image',page:plan.image_pages?.[i],urls:plan.image_candidates?.find(c=>c[0]===url)||[url],index:i});
   }
   for(const v of lives)entries.push({kind:'video',urls:v.urls,index:v.index});
   if(plan.video_urls?.length)entries.push({kind:'video',urls:plan.video_urls,index:entries.length});
@@ -27,14 +29,15 @@ export async function downloadWork(resource, config, download, progress, depende
   let done=0;const failures=[];
   for(const [i,entry] of entries.entries()){
     await progress(`正在下载${entry.kind==='video'?'视频':'图片'} ${i+1}/${entries.length}`);
-    let blob,lastError;
-    for(const url of entry.urls){
-      try{blob=await (entry.kind==='image'?(dependencies.image||limitedImage)(url):(dependencies.video||readPlayableVideo)(url,{signal:AbortSignal.timeout(300000)}));break;}
-      catch(e){lastError=e;}
-    }
     try{
+      let blob,lastError,downloadedUrl;
+      const candidates=entry.page?await resolvePage(entry.page):entry.urls;
+      for(const url of candidates){
+        try{blob=await (entry.kind==='image'?(dependencies.image||limitedImage)(url):(dependencies.video||readPlayableVideo)(url,{signal:AbortSignal.timeout(300000)}));downloadedUrl=url;break;}
+        catch(e){lastError=e;}
+      }
       if(!blob)throw lastError||Error('资源无法读取');
-      const filename=entry.kind==='video'?`ZNote/${title}/${String(entry.index+1).padStart(3,'0')}.mp4`:imageFilename(title,entry.index,entry.urls[0],blob.type);
+      const filename=entry.kind==='video'?`ZNote/${title}/${String(entry.index+1).padStart(3,'0')}.mp4`:imageFilename(title,entry.index,downloadedUrl,blob.type);
       await download(blob,filename);done++;
     }catch(e){failures.push(`第 ${i+1} 项：${e.message}`);}
   }

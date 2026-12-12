@@ -1,12 +1,23 @@
 export const downloading = status => ['queued', 'running', 'saving'].includes(status);
 export const downloadFailed = job => !job.retried_as && (job.status === 'failed' || job.status === 'completed' && job.bgm_status === 'failed');
-export const retryableDownload = job => !job.retried_as && (downloadFailed(job) || job.type === 'import' && job.status === 'cancelled');
+export const retryableDownload = job => job.type !== 'inbox' && !job.retried_as && (downloadFailed(job) || job.type === 'import' && job.status === 'cancelled');
 export function downloadJobs(remote) {
-  return ['capture', 'import'].flatMap(type => (remote[type === 'capture' ? 'captures' : 'imports'] || []).map(job => ({
+  const captures=remote.captures || [];
+  const inbox=remote.inbox?.jobs || [];
+  const cloudIds=new Set(inbox.map(job=>job.id));
+  const linked=new Set(captures.flatMap(job=>{
+    const id=job.request_id?.startsWith('cf:')?job.request_id.slice(3):'';
+    return id&&cloudIds.has(id)?[id]:[];
+  }));
+  const localIds=new Set(captures.map(job=>job.id));
+  const rows=[['capture',captures],['import',remote.imports || []],['inbox',inbox.filter(job=>!linked.has(job.id)&&!localIds.has(job.local_id))]];
+  return rows.flatMap(([type,jobs]) => jobs.map(job => ({
     ...job, type, remote_id: job.id, id: type + ':' + job.id,
+    route: type==='inbox'||job.request_id?.startsWith('cf:') ? '远程收件箱' : job.request_id?.startsWith('android:') ? '手机直连' : job.request_id?.startsWith('clipper-') ? '浏览器扩展' : '',
     state: job.retried_as ? 'resubmitted' : downloading(job.status) ? 'active' : downloadFailed(job) ? 'failed' : job.status,
-    title: job.title || job.source_url || '作品下载',activity_at:job.finished_at||job.last_attempt_at||job.created_at,
-  }))).sort((a, b) => (Date.parse(b.activity_at) || 0) - (Date.parse(a.activity_at) || 0) || a.id.localeCompare(b.id));
+    title: job.title || job.source_url || '作品下载',activity_at:job.finished_at||job.last_attempt_at||job.activity_at||job.created_at,
+  }))).sort((a, b) => Number(b.state==='active')-Number(a.state==='active')
+    || (Date.parse(b.activity_at) || 0) - (Date.parse(a.activity_at) || 0) || a.id.localeCompare(b.id));
 }
 export function filterDownloads(jobs, {scope = 'all', days = '7', status = 'all', now = Date.now()} = {}) {
   return jobs.filter(job => (scope === 'all' || (job.collection_id || 'unfiled') === scope)

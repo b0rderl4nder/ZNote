@@ -66,7 +66,7 @@ export async function workImages(target, doc = document, loc = location) {
   }
   const pairs=[];const seen=new Set();
   images.forEach((value,i)=>{const url=safeURL(value);if(url&&!seen.has(url)){seen.add(url);pairs.push({original:url,preview:safeURL(previews[i])||url});}});
-  if(pairs.length>200)throw Error('当前作品超过 200 张，请分段采集');
+  if(pairs.length>200)throw Error('套图预览最多展示 200 张。漫画或画廊请用「采集当前作品」或「下载当前作品」处理整组。');
   if(!pairs.length||(!selected&&pairs.length<2))return null;
   const candidates=globalThis.ZNoteCandidates(target).map(c=>c.url);
   const identity=url=>{try{const u=new URL(url);if(selected&&host==='pixiv.net')return u.pathname.match(/\/(\d+_p\d+)/)?.[1]||url;if(selected&&/^pawchive\./.test(host))return u.pathname.replace(/^\/thumbnail/,'');return url;}catch{return url;}};

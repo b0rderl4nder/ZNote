@@ -5,6 +5,15 @@
 .organize-dialog .organize-toggle input{width:18px;height:18px;flex:0 0 18px;margin:0;accent-color:var(--green)}
 .organize-dialog .organize-section select{width:100%;min-width:0;min-height:44px;border-radius:10px;padding:10px 12px;color:var(--ink);background:var(--surface);border:1px solid var(--border)}
 .organize-dialog .organize-section select:disabled{opacity:.5;cursor:not-allowed}
-.organize-dialog .organize-actions{display:flex;justify-content:flex-end;gap:10px;padding-top:20px;border-top:1px solid var(--border)}
+.organize-dialog .organize-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:10px;padding-top:20px;border-top:1px solid var(--border)}
 .organize-dialog .organize-actions button{min-height:44px;min-width:84px}
+.organize-dialog .organize-check{margin:0;color:var(--muted)}
+.organize-dialog .organize-preview{display:grid;gap:8px;padding:12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
+.organize-dialog .organize-preview summary{cursor:pointer;padding:8px 0}
+.organize-dialog .organize-preview-error button{min-height:44px}
+.organize-dialog .organize-totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 12px}
+.organize-dialog .organize-conflicts small{display:block;color:var(--muted)}
+.organize-dialog .organize-conflicts{max-height:24vh;overflow:auto;overflow-wrap:anywhere;padding-inline-start:24px}
+.organize-dialog .organize-conflicts li{display:flex;align-items:center;gap:10px;padding-block:5px}
+.organize-dialog .organize-conflicts img{width:40px;height:40px;object-fit:contain;flex:none}
 @media(max-width:520px){.organize-dialog .organize-body{padding:20px;gap:20px}.organize-dialog .organize-actions button{flex:1}}

@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 // Read-only UI verification of explicitly selected, already recovered tasks.
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -8,7 +9,7 @@ import {chromium} from 'playwright';
 assert.ok(process.argv.includes('--live'));
 const ids=process.argv.filter(v=>v.startsWith('--source-job=')).map(v=>v.slice(13));assert.ok(ids.length);
 const base='http://127.0.0.1:3741',dir=await mkdtemp(resolve('artifacts/capture-recovery-ui-')),db=new DatabaseSync('data/znote.sqlite');db.exec('PRAGMA busy_timeout=5000');
-const jobs=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get().value),items=[];
+const jobs=captureRecords(db),items=[];
 for(const id of ids){const job=jobs.find(j=>j.id===id);assert.equal(job?.status,'completed');const first=db.prepare('SELECT * FROM items WHERE id=?').get(job.item_id);assert.ok(first);const rows=first.group_key?db.prepare('SELECT * FROM items WHERE group_key=? AND collection_id=? AND deleted_at IS NULL ORDER BY group_index').all(first.group_key,first.collection_id):[first];for(const row of rows){assert.equal(row.collection_id,job.input.collection_id);if(!items.some(i=>i.id===row.id))items.push(row);}}
 const auth=randomUUID(),token='zn_'+randomBytes(32).toString('hex');db.prepare('INSERT INTO tokens VALUES(?,?,?,?,?,?,?)').run(auth,'补采只读UI验收临时会话',createHash('sha256').update(token).digest('hex'),'admin','session',new Date().toISOString(),new Date(Date.now()+1800000).toISOString());
 let browser,context;const result={checks:[]};

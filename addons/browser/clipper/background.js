@@ -9,6 +9,8 @@ import {requestAt,normalizeServer} from './connection-routes.js';
 import {inlinePreviewMessage} from './inline-preview-ticket.js';
 import {observeYoutubePlayback,forgetYoutubePlayback} from './youtube-session.js';
 import {publishDownloadReceipt,forgetDownloadReceipt} from './download-receipts.js';
+import {installCaptureMonitor} from './capture-monitor.js';
+installCaptureMonitor();
 chrome.webRequest.onBeforeRequest.addListener(details=>{void observeYoutubePlayback(details)?.catch(()=>{});},{urls:['https://*.googlevideo.com/videoplayback*']},['requestBody']);
 chrome.tabs.onRemoved.addListener(tabId=>{void forgetYoutubePlayback(tabId).catch(()=>{});void forgetDownloadReceipt(tabId).catch(()=>{});});
 let directVideoBusy = false;
@@ -114,7 +116,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       reply({ ok: false, error: '浏览器作品数据过大' }); return;
     }
     const operation = message.type.endsWith('-capture')
-      ? collectGallery(sender.tab, source.href, { dedupe: true, browserHtml: message.pageHtml, browserPost: isX ? message.browserPost : null })
+      ? collectGallery(sender.tab, source.href, { dedupe: true, browserHtml: message.pageHtml, browserPost: isX ? message.browserPost : null, browserHint: isX ? message.browserHint : null })
       : captureJob(String(message.id||''),sender.tab.id);
     operation.then(job => reply({ ok: true, job }), error => reply({ ok: false, error: error.message })); return true;
   }
@@ -126,7 +128,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     chrome.tabs.get(message.tabId).then(tab => collectVideo(tab)).then(job => reply({ ok: true, job }), error => reply({ ok: false, error: error.message })); return true;
   }
   if (message.type === 'gallery') {
-    chrome.tabs.get(message.tabId).then(tab => collectGallery(tab, message.text)).then(job => reply({ ok: true, job }), error => reply({ ok: false, error: error.message })); return true;
+    chrome.tabs.get(message.tabId).then(tab => collectGallery(tab,message.text,{repeat:message.repeat,previousId:message.previousId})).then(job => reply({ ok: true, job }), error => reply({ ok: false, error: error.message })); return true;
   }
   if (message.type === 'capture-region') {
     chrome.tabs.get(message.tabId).then(captureRegion).then(item => reply({ok:true,item}),e=>reply({ok:false,error:e.message})); return true;

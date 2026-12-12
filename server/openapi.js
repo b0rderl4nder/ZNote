@@ -60,7 +60,7 @@ export const spec = {
         required: ['view', 'query', 'tags', 'mode', 'sort', 'layout'],
         properties: {
           view: { type: 'string', enum: ['all', 'images', 'videos', 'notes', 'favorites', 'trash'] },
-          query: { ...str, maxLength: 200 }, tags: { type: 'array', maxItems: 30, items: { ...str, minLength: 1, maxLength: 40 } },
+          query: { ...str, maxLength: 4096, description: '文本最多 200 字，HTTP(S) 来源链接最多 4096 字' }, tags: { type: 'array', maxItems: 30, items: { ...str, minLength: 1, maxLength: 40 } },
           mode: { type: 'string', enum: ['all', 'any'] }, sort: { type: 'string', enum: ['updated', 'created', 'title'] }, direction:{type:'string',enum:['asc','desc'],description:'省略时名称为正序，时间为倒序'},type_group:{type:'boolean',default:false},type_order:{type:'string',default:'image,group,note,video'},layout: { type: 'string', enum: ['grid', 'list', 'compact-grid', 'compact-list'] },
         },
       },
@@ -189,6 +189,7 @@ export const spec = {
             limit: { type: "integer" },
             offset: { type: "integer" },
             event_cursor: { type: "integer", description: "查询时的最新变更游标，用于非打断式更新提示" },
+            collection_cursor: { type: "integer", minimum: 0, description: "指定知识库（含 unfiled）且未按相册筛选时返回。续页时可用此值只检查本库变更。" },
           },
         },
         {
@@ -392,6 +393,7 @@ export const spec = {
           properties: {
             events: list({ type: "object" }),
             cursor: { type: "integer" },
+            collection_cursor: { type: "integer", minimum: 0, description: "latest=true 且指定 collection 时返回相应知识库的浏览游标。" },
           },
         },
         {
@@ -605,12 +607,28 @@ spec.paths['/api/items/{id}/copy'] = {
     responses: { 200: response(ref('Item')), 201: response(ref('Item')), ...errorResponses },
   }),
 };
+const batchOrganizeItems = { ...list({ type:'object', required:['id','version'], properties:{id:str,version:{type:'integer',minimum:1}} }), minItems:1, maxItems:10000 };
+const batchOrganizeRevision = { type:'string',pattern:'^[a-f0-9]{64}$' };
+const batchOrganizeSummary = Object.fromEntries(['movable_count','already_count','linked_count','mergeable_count','mergeable_group_count','skipped_count','blocked_count','conflict_count','reclaimable_bytes'].map(key=>[key,{type:'integer',minimum:0}]));
+spec.paths['/api/items/batch-organize/preview'] = {
+  post: operation('预检所选内容的跨库移动，无数据写入', { type:'object',properties:{
+    ...batchOrganizeSummary, revision:batchOrganizeRevision,
+    items:list({type:'object',properties:{id:str,title:str,target_title:str,thumbnail_url:str,mergeable:{type:'boolean'},reason:str}}),
+  } }, {
+    requestBody:body({type:'object',required:['items','collection_id'],properties:{items:batchOrganizeItems,collection_id:{type:'string',nullable:true}}}),
+  }),
+};
 spec.paths['/api/items/batch-organize'] = {
-  post: operation('批量移动和收藏，版本或目标重复冲突时整批回滚', { type: 'object', properties: { items: list(ref('Item')) } }, {
+  post: operation('批量移动、合并和收藏；版本或未经处理的冲突使整批回滚', { type:'object',properties:{
+    items:list(ref('Item')), moved_count:{type:'integer'}, merged_count:{type:'integer'}, skipped_count:{type:'integer'},
+  } }, {
     requestBody: body({ type: 'object', required: ['items'], properties: {
-      items: { ...list({ type: 'object', required: ['id', 'version'], properties: { id: str, version: { type: 'integer', minimum: 1 } } }), minItems: 1, maxItems: 100 },
+      items: batchOrganizeItems,
       collection_id: { type: 'string', nullable: true, description: '省略不移动；null 为未分类' },
       favorite: { type: 'boolean', description: '省略不改变收藏；和 collection_id 至少提供一项' },
+      skip_conflicts:{type:'boolean',default:false},
+      merge_conflicts:{type:'boolean',default:false,description:'可合并的重复项保留目标资料，来源进入回收站，必须启用 undo'},
+      preview_revision:{...batchOrganizeRevision,description:'可选；预检结果变化则以 409 返回新计划，请重新确认'},
     } }),
   }),
 };
@@ -630,6 +648,7 @@ spec.paths['/api/items'].get.parameters.push(
   {name:'group_key',in:'query',schema:str,description:'限定作品组；与 collection 配合，gallery=true 时按 group_order 展示顺序返回各页 ID，未排序时沿用 group_index。'}
 );
 spec.paths['/api/events'].get.parameters.push({name:'latest',in:'query',schema:{type:'string',enum:['true','false']},description:'true 只返回最新 cursor 和空 events，用于轻量检查更新；默认沿用 after 增量读取。'});
+spec.paths['/api/events'].get.parameters.push({name:'collection',in:'query',schema:str,description:'与 latest=true 同用时，同时返回此知识库 ID 或 unfiled 的 collection_cursor。'});
 Object.assign(spec.components.schemas.Item.allOf[1].properties, {group_key:{...str,nullable:true},group_index:{type:'integer'},group_title:{...str,nullable:true},group_count:{type:'integer',description:'仅折叠查询返回当前过滤范围内的组页数'}});
 spec.paths['/api/item-groups/favorite']={post:operation('收藏或取消收藏当前知识库的整组图片',{type:'object',properties:{count:{type:'integer'}}},{requestBody:body({type:'object',required:['group_key','collection_id','favorite'],properties:{group_key:str,collection_id:{...str,nullable:true},favorite:{type:'boolean'}}})})};
 spec.paths['/api/backups/policy'] = { patch: operation('更新自动恢复快照策略（管理员）；默认每天一次保留 1 份，额外文件占用上限 1 GiB；共享失败或超限时保留已有恢复点并停止创建', { type: 'object' }, { requestBody: body({ type: 'object', required: ['enabled', 'interval_hours', 'keep'], properties: {
@@ -718,7 +737,8 @@ spec.paths['/api/item-groups/selection'].get.responses[200].content['application
 Object.assign(spec.paths['/api/item-groups/organize'].post.responses,{410:{description:'预览已过期'},413:{description:'数量或容量超限，未修改内容'}});
 spec.paths['/api/items'].get.parameters.push(
  {name:'summary',in:'query',schema:{type:'string',enum:['true','false'],default:'false'},description:'轻量列表：笔记正文仅前 1000 个字符，图片和视频说明为空；content_length 保留完整字符数，summary=true 标记摘要。完整详情请 GET /api/items/{id}，勿以摘要覆盖原文。'},
- {name:'cursor',in:'query',schema:{type:'integer',minimum:0},description:'续页时提交首次列表响应的 event_cursor。服务内容有新事件则返回 409，需重新读取列表，避免偏移分页遗漏。省略保留旧接口行为。'}
+ {name:'cursor',in:'query',schema:{type:'integer',minimum:0},description:'续页时提交首次列表响应的 event_cursor。未使用知识库游标时，全局有新事件则返回 409。'},
+ {name:'collection_cursor',in:'query',schema:{type:'integer',minimum:0},description:'指定知识库、未按相册筛选时，提交首次响应的 collection_cursor 优先检查本库内容变动。本库变动返回 409，其他库的采集不影响续页。'}
 );
 spec.components.schemas.Item.allOf[1].properties.summary={type:'boolean',description:'true 表示列表摘要，不能当作完整正文编辑'};
 spec.components.schemas.Item.allOf[1].properties.content_length={type:'integer',description:'完整正文字符数，仅摘要模式提供'};

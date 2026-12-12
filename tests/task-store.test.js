@@ -21,6 +21,18 @@ test('server completions only signal new data once and disposal cancels pending 
   const store=new TaskStore();store.setRemote({imports:[{id:'old',status:'completed'}],backup:null,error:null});assert.equal(store.changes,0);store.setRemote({imports:[{id:'old',status:'completed'},{id:'new',status:'running'}],backup:null,error:null});store.setRemote({imports:[{id:'old',status:'completed'},{id:'new',status:'completed'}],backup:null,error:null});assert.equal(store.changes,1);store.setRemote(store.remote);assert.equal(store.changes,1);
   let ran=false;const [task]=store.enqueue([{type:'upload',run:()=>{ran=true}}]);store.dispose();assert.equal((await task.promise).ok,false);await tick();assert.equal(ran,false);
 });
+test('only new completions identify affected libraries; opening older history is silent',async()=>{
+ const store=new TaskStore(),a={id:'a',collection_id:'library-a',status:'running'},b={id:'b',collection_id:null,status:'running'};
+ store.setRemote({captures:[a],imports:[b],captureHistory:false});
+ const archived={id:'old',collection_id:'other',status:'completed'};
+ store.setRemote({captures:[a,archived],captureHistory:true});
+ assert.equal(store.changes,0);
+ store.setRemote({captures:[{...a,status:'completed'},archived],imports:[{...b,status:'completed'}],captureHistory:true});
+ assert.deepEqual(store.getSnapshot().changedCollections.sort(),['library-a','unfiled']);assert.equal(store.changes,1);
+ store.setRemote({captures:[{...a,status:'completed'}],captureHistory:false});assert.equal(store.changes,1);
+ const [upload]=store.enqueue([{type:'upload',collection_id:'local',run:()=>({id:'one'})}]);
+ await upload.promise;assert.deepEqual(store.getSnapshot().changedCollections,['local']);store.dispose();
+});
 test('clearing finished tasks respects the selected library and retains other libraries',async()=>{
   const store=new TaskStore();const tasks=store.enqueue([{type:'upload',collection_id:'a',run:()=>({id:'a'})},{type:'upload',collection_id:'b',run:()=>({id:'b'})}]);await Promise.all(tasks.map(t=>t.promise));store.clear({failed:true,scope:'a'});assert.deepEqual(store.getSnapshot().jobs.map(j=>j.collection_id),['b']);store.dispose();
 });

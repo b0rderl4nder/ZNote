@@ -145,7 +145,6 @@ export function UploadDialog({
   currentCollection,
   suggestions,
   onClose,
-  onComplete,
   onOrganize,
   kind = 'image',
 }) {
@@ -204,7 +203,6 @@ export function UploadDialog({
       const tickets=queueUploads(taskStore,pending.map(r=>r.file),batch.collection,batch.tags,pending.map(row=>batch.group?{...batch.group,group_index:row.group_index}:undefined));queuedIds.current=tickets.map(t=>t.id);
       tickets.forEach((ticket,index)=>update(pending[index].id,{task_id:ticket.id,status:'running',error:''}));
       await Promise.all(tickets.map(async(ticket,index)=>{const result=await ticket.promise;update(pending[index].id,result.ok?{item:result.value,status:result.value.duplicate?'duplicate':'done',progress:100}:{status:'error',error:result.error.message});}));
-      onComplete();
     } catch(e){setRunError(e.message);}
     finally{setRunning(false);}
   }

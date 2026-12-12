@@ -1,3 +1,5 @@
+import {sourceIdentity} from '../shared/source-identity.js';
+
 const KEY = 'znote:browse:v1';
 const views = new Set(['all', 'images', 'videos', 'notes', 'favorites', 'trash']);
 const defaults = { query: '', tags: [], mode: 'all', sort: 'updated', direction: 'desc', type_group: false, type_order:'image,group,note,video', layout: 'grid', anchor: null, offset: 0, awayFromStart: false };
@@ -10,7 +12,7 @@ export function readBrowse(library, view) {
   const target = views.has(view) ? view : views.has(record?.view) ? record.view : 'all';
   const raw = record?.views?.[target] || {};
   return { ...defaults, view: target,
-    query: typeof raw.query === 'string' ? raw.query.slice(0, 200) : '',
+    query: typeof raw.query === 'string' ? raw.query.slice(0, sourceIdentity(raw.query) ? 4096 : 200) : '',
     tags: Array.isArray(raw.tags) ? raw.tags.filter(t => typeof t === 'string').slice(0, 30) : [],
     mode: raw.mode === 'any' ? 'any' : 'all',
     sort: ['updated', 'created', 'title'].includes(raw.sort) ? raw.sort : 'updated',

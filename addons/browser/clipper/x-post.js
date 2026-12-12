@@ -45,8 +45,8 @@
           const ready=await request('znote-post-ready');
           if(ready.protocol!==1)throw Error(reconnect);
           const browserPost=await globalThis.ZNoteXPostReader?.read(url);
-          if(browserPost?.error)throw Error(browserPost.error);
-          const result = await request('x-post-capture',{url,...(browserPost?{browserPost}:{})});
+          if(browserPost?.error&&!browserPost.browserHint)throw Error(browserPost.error);
+          const result = await request('x-post-capture',{url,...(browserPost?.browserHint?{browserHint:browserPost.browserHint}:browserPost?{browserPost}:{})});
           let job = result.job;
           if(!job?.id||!job.status)throw Error('扩展未返回采集任务，请重新加载扩展后重试');
           if(job.kind==='download'&&globalThis.ZNotePageTools){
@@ -101,7 +101,7 @@
   }
   chrome.runtime.onMessage.addListener((message,_sender,reply) => {
     if(message.type==='x-post-page'){
-      Promise.resolve(enabled?globalThis.ZNoteXPostReader?.read(message.url):null).then(browserPost=>reply(browserPost?.error?{ok:false,error:browserPost.error}:{ok:true,browserPost}),()=>reply({ok:false,error:'读取推文播放数据失败，请刷新原帖重试'}));return true;
+      Promise.resolve(enabled?globalThis.ZNoteXPostReader?.read(message.url):null).then(browserPost=>reply(browserPost?.error?{ok:false,error:browserPost.error,browserHint:browserPost.browserHint}:{ok:true,browserPost}),()=>reply({ok:false,error:'读取推文播放数据失败，请刷新原帖重试'}));return true;
     }
     if (message.type === 'media-settings-changed') refresh();if(message.type==='media-page-changed')schedule();
   });

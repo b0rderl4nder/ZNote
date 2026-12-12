@@ -38,7 +38,7 @@ try{
   const help=popup.getByRole('button',{name:'其他插件管理说明'});await click(help);await popup.waitForTimeout(250);assert.equal(await help.getAttribute('aria-expanded'),'true');await popup.keyboard.press('Escape');assert.equal(await help.getAttribute('aria-expanded'),'false');
   await popup.locator('body').screenshot({path:resolve(`artifacts/entry-plugins-${touch?'touch':'desktop'}.png`)});assert.equal(await popup.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await worker.evaluate(async source=>{const tab=(await chrome.tabs.query({})).find(t=>t.url===source);await chrome.storage.session.set({mediaTasks:{one:{id:'one',tabId:tab.id,status:'complete',itemId:'saved-media',title:'后台视频',message:'已保存到知识库',updated:Date.now()}}});},source);
-  await click(popup.getByRole('tab',{name:/任务/}));await popup.locator('#media-task-list a[href$="saved-media"]').waitFor();
+  await click(popup.getByRole('tab',{name:/任务/}));await popup.locator('[data-task-kind="media"] a[href$="saved-media"]').waitFor();
   await click(popup.getByRole('tab',{name:'采集',exact:true}));await popup.locator('#destination').selectOption('');assert.equal((await worker.evaluate(()=>chrome.storage.local.get('collection_id'))).collection_id,'');await popup.locator('#destination').selectOption(collection.id);
   fail=true;await click(popup.getByRole('button',{name:'采集当前作品',exact:true}));await popup.getByRole('button',{name:'重试作品采集'}).waitFor();assert.match(await popup.locator('#gallery-status').innerText(),/暂时不可用/);
   fail=false;await click(popup.getByRole('button',{name:'重试作品采集'}));await popup.locator('#gallery-open:not([hidden])').waitFor();assert.match(await popup.locator('#gallery-status').innerText(),/图片组已入库/);

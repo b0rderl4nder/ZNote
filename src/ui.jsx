@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { ArrowLeft, X } from "lucide-react";
 import {useAppBack} from './back-navigation.js';
 let modalLocks=0,previousOverflow='';
 export function IconButton({ label, children, ...props }) {
@@ -16,7 +16,7 @@ export function IconButton({ label, children, ...props }) {
   );
 }
 
-export function Dialog({ title, onClose, children, className = "" }) {
+export function Dialog({ title, onClose, children, className = "", headerActions, backButton = false }) {
   const ref = useRef();
   const backdropPress = useRef(false);
   useAppBack(()=>{
@@ -88,10 +88,12 @@ export function Dialog({ title, onClose, children, className = "" }) {
         onKeyDown={e=>{if(e.key==='Escape'&&!e.nativeEvent.isComposing&&e.target.closest('[role="dialog"]')===ref.current){e.preventDefault();e.stopPropagation();onClose();}}}
       >
         <header className="dialog-header">
+          {backButton && <IconButton label="关闭窗口" onClick={onClose}><ArrowLeft size={19} /></IconButton>}
           <h2>{title}</h2>
-          <IconButton label="关闭窗口" onClick={onClose}>
+          {headerActions}
+          {!backButton && <IconButton label="关闭窗口" onClick={onClose}>
             <X size={20} />
-          </IconButton>
+          </IconButton>}
         </header>
         {children}
       </section>

@@ -4,7 +4,43 @@ import {mkdtemp} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createApp} from '../server/app.js';
-import {extendPageWindow} from '../src/page-window.js';
+import {extendPageWindow, recoverPageWindow, recoverScrollAnchor} from '../src/page-window.js';
+
+const rows = count => Array.from({length:count}, (_,i) => ({id:String(i)}));
+const readSnapshot = (items, calls, scoped = false) => async (offset, {anchor, cursor, collectionCursor}) => {
+  calls.push({offset, anchor, cursor, collectionCursor});
+  if (anchor) offset = Math.max(0, Math.floor(items.findIndex(row=>row.id===anchor)/60)*60);
+  if(cursor!==undefined) assert.equal(cursor, 42);
+  if(scoped && cursor!==undefined) assert.equal(collectionCursor, 0);
+  return {offset, total:items.length, items:items.slice(offset, offset+60),
+    event_cursor:42 + (scoped && cursor!==undefined ? 2 : 0), ...(scoped ? {collection_cursor:0} : {})};
+};
+
+test('a changed first page continues to the last 40 results without duplicate or missing rows',async()=>{
+ const old=rows(100), next=[{id:'inserted'}, ...old.filter(row=>row.id!=='59')];
+ for(const scoped of [false,true]){
+   const calls=[], result=await recoverPageWindow({items:old.slice(0,60),offset:0,previous:false,anchorId:'54',read:readSnapshot(next,calls,scoped)});
+   assert.deepEqual(result.items,next); assert.equal(result.total,100); assert.equal(result.offset,0); assert.equal(calls.length,2);
+   assert.equal(result.cursor,scoped?44:42); assert.equal(result.collectionCursor,scoped?0:undefined);
+ }
+});
+
+test('a removed deep anchor stays near its old position and uses a surviving screen neighbour',async()=>{
+ const old=rows(700), before=old.slice(240,540), next=old.filter(row=>row.id!=='245'), calls=[];
+ const result=await recoverPageWindow({items:before,offset:240,previous:true,anchorId:'245',read:readSnapshot(next,calls)});
+ assert.equal(result.offset,180); assert.deepEqual(result.items,next.slice(180,480)); assert.ok(calls.length<=6);
+ assert.deepEqual(recoverScrollAnchor({id:'245',top:-4},before,result.items),{id:'246',top:-4});
+});
+
+test('second change leaves old window intact, and an empty result needs no extra read',async()=>{
+ const old=rows(100),before=old.slice(0,60),read=readSnapshot(old,[]); let reads=0;
+ await assert.rejects(recoverPageWindow({items:before,offset:0,previous:false,anchorId:'12',read:async(...args)=>{
+   const page=await read(...args); if(++reads===2)page.event_cursor++;return page;
+ }}),{code:'PAGE_WINDOW_CHANGED'});
+ assert.equal(reads,2); assert.deepEqual(before,old.slice(0,60));
+ const calls=[],result=await recoverPageWindow({items:before,offset:0,previous:false,anchorId:'12',read:readSnapshot([],calls)});
+ assert.deepEqual(result.items,[]);assert.equal(result.total,0);assert.equal(calls.length,1);
+});
 
 test('bounded page window traverses forward and backward without losing order',()=>{
  const all=Array.from({length:1847},(_,id)=>({id:String(id)})); let items=all.slice(0,60),offset=0;

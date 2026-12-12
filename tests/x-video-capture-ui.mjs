@@ -22,13 +22,18 @@ try{
   const page=await context.newPage();await page.goto(source);const save=page.locator('#znote-x-page-button');await save.waitFor({state:'attached'});const click=node=>touch?node.tap():node.click();await click(page.locator('[data-znote-page-tools] .edge-tab'));await save.waitFor();
   await page.evaluate(()=>{const cover=document.createElement('div');cover.dataset.testid='tweetPhoto';cover.innerHTML='<img src="https://pbs.twimg.com/media/video-cover?format=jpg" width="100">';document.querySelector('article').append(cover);});
   // A blob URL alone must produce a recoverable error, not a text-only note.
-  await click(save);await page.getByRole('status').filter({hasText:'视频地址'}).waitFor();assert.equal(runtime.db.prepare('SELECT count(*) n FROM items').get().n,touch?1:0);
+  if(!touch){
+    await click(save);await page.getByRole('status').filter({hasText:'视频地址'}).waitFor();
+    assert.equal(runtime.db.prepare('SELECT count(*) n FROM items').get().n,0);
+    const failed=runtime.captures.list().find(job=>job.source_url===source);
+    assert.equal(failed?.status,'failed');
+  }
   await page.evaluate(record=>document.querySelector('article').__reactProps$fixture={tweet:record},record);
-  await click(save);await save.filter({hasText:'已保存'}).waitFor({timeout:20000});assert.equal(embeds,0);
+  await click(save);await save.filter({hasText:'已保存'}).waitFor({timeout:20000});assert.equal(embeds,1);
   const rows=runtime.db.prepare('SELECT * FROM items WHERE deleted_at IS NULL').all();assert.equal(rows.length,1);assert.equal(rows[0].kind,'video');assert.ok(rows[0].content.includes('视频作品正文'));assert.equal(rows[0].source_url,source);assert.ok(rows[0].bytes>1000);
   // A pasted link on another page reuses this matching, already-open X tab.
   const options=await context.newPage();await options.goto('chrome-extension://'+worker.url().split('/')[2]+'/options.html');
-  const fromLink=await options.evaluate(async source=>{const unrelated=await chrome.tabs.create({url:'https://example.test/'});return chrome.runtime.sendMessage({type:'gallery',tabId:unrelated.id,text:source});},source);assert.equal(fromLink.ok,true);assert.equal(embeds,0);await options.close();await page.bringToFront();
+  const fromLink=await options.evaluate(async source=>{const unrelated=await chrome.tabs.create({url:'https://example.test/'});return chrome.runtime.sendMessage({type:'gallery',tabId:unrelated.id,text:source});},source);assert.equal(fromLink.ok,true);assert.equal(embeds,1);await options.close();await page.bringToFront();
   // Re-read network data after SPA activity, without depending on React props.
   await page.evaluate(async()=>{delete document.querySelector('article').__reactProps$fixture;await fetch('/i/api/graphql/fixture/TweetDetail').then(r=>r.json());});
   const observed=await worker.evaluate(async source=>{const tab=(await chrome.tabs.query({})).find(t=>t.url===source);return chrome.tabs.sendMessage(tab.id,{type:'x-post-page',url:source});},source);assert.equal(observed.browserPost.video_urls[0],high);

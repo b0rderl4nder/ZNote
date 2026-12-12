@@ -26,11 +26,26 @@ try {
     await page.setViewportSize({width,height});
     for(const theme of ['light','dark']) {
       await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.dataset.palette='slate';},theme);await page.waitForTimeout(200);
-      const box=await detail().evaluate(el=>{const rect=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height};};return {dialog:rect(el),banner:rect(el.querySelector('.draft-conflict')),text:rect(el.querySelector('.draft-conflict > span')),button:rect(el.querySelector('.draft-conflict button')),toolbar:rect(el.querySelector('.note-editor-toolbar')),footer:rect(el.querySelector('.detail-bottom')),body:rect(el.querySelector('.markdown-preview')),overflow:el.scrollWidth>el.clientWidth};});
+      const box=await detail().evaluate(el=>{
+        const rect=selector=>el.querySelector(selector).getBoundingClientRect().toJSON();
+        const scroller=el.querySelector('.note-reader-scroll');
+        return {
+          dialog:el.getBoundingClientRect().toJSON(),
+          banner:rect('.draft-conflict'),
+          text:rect('.draft-conflict > span'),
+          button:rect('.draft-conflict button'),
+          header:rect('.dialog-header'),
+          scroller:scroller.getBoundingClientRect().toJSON(),
+          body:rect('.markdown-preview'),
+          overflow:el.scrollWidth>el.clientWidth||scroller.scrollWidth>scroller.clientWidth,
+        };
+      });
       assert.ok(box.banner.left-box.dialog.left>=11&&box.dialog.right-box.banner.right>=11,`banner inset ${width} ${theme}`);
       assert.ok(box.text.left-box.banner.left>=11&&box.banner.right-box.button.right>=10,'banner inner padding');
       assert.ok(box.text.right<=box.banner.right&&box.button.bottom<=box.banner.bottom,'banner children fit');
-      assert.ok(box.toolbar.bottom<=box.footer.top&&box.body.height>=20,'toolbar leaves document space');assert.equal(box.overflow,false);
+      assert.ok(box.scroller.top>=box.header.bottom-1&&box.scroller.height>=box.dialog.height*.70,'reading area is below the header and takes up most of the window');
+      assert.ok(box.body.top>=box.banner.bottom-1&&box.body.height>=20,'the article starts after the conflict banner');
+      assert.equal(box.overflow,false);
       if(theme==='dark'&&[1366,390].includes(width))await page.screenshot({path:resolve(`artifacts/draft-inset-${width}.png`)});
     }
   }

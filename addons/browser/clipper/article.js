@@ -53,7 +53,7 @@ $("save").addEventListener("click", async () => {
       const {downloadBlob}=await import('./gallery-download.js');
       const blob=new Blob([`# ${title}\n\n${content}\n\n来源：${article.source_url}\n`],{type:'text/markdown;charset=utf-8'});
       const name=title.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').replace(/^[. ]+|[. ]+$/g,'').slice(0,80)||'网页正文';
-      await downloadBlob(blob,`ZNote/${name}.md`,AbortSignal.timeout(120000));
+      await downloadBlob(blob,`ZNote/${name}.md`);
       $("status").textContent='正文下载完成，保留原配图链接与来源';$("save").textContent='已下载';return;
     }
     let archived = 0, bytes = 0; const started=Date.now();

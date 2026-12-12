@@ -57,6 +57,17 @@ test('E-Hentai HTTP 200 ban bodies produce bounded shared cooldowns, expire and 
   assert.equal(ehSite('https://www.e-hentai.org/g/1/abc/'),true);assert.equal(ehSite('invalid'),false);
 });
 
+test('the exact Moonchan mirror shares its own image-page cooldown without affecting the main sites',()=>{
+  const mirror='https://ex.moonchan.xyz/g/123456/abcdef/';
+  const policy=createEhPolicy();
+  assert.equal(ehSite(mirror),true);
+  assert.equal(ehSite(mirror.replace('ex.moonchan.xyz','ex.moonchan.xyz.test')),false);
+  assert.equal(ehSite(mirror.replace('ex.moonchan.xyz','chatto.moonchan.xyz')),false);
+  assert.equal(policy.response(mirror,banned('1 minute')).code,'EH_RATE_LIMIT');
+  assert.throws(()=>policy.check('https://ex.moonchan.xyz/s/abc/123456-1'),{code:'EH_RATE_LIMIT'});
+  assert.doesNotThrow(()=>policy.check(source));
+});
+
 test('E-Hentai retry refreshes expiring addresses and skips saved pages without changing grouping',async()=>{
   const db=new DatabaseSync(':memory:');db.exec('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)');
   const saved=new Map(),attempts=[];let reads=0;

@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createProxyResolver,windowsProxyServer} from '../server/network-proxy.js';
+import {createProxyResolver,windowsProxyServer,readWindowsProxy} from '../server/network-proxy.js';
+
+test('enabled WinINet discovery uses one bounded child process for both values',()=>{
+ let calls=0;const value=readWindowsProxy({platform:'win32',run:(file,args,options)=>{
+  calls++;assert.equal(file,'reg');assert.deepEqual(args,['query','HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings']);
+  assert.equal(options.windowsHide,true);assert.equal(options.timeout,2500);
+  return 'ProxyServer    REG_SZ    http=127.0.0.1:7897;https=127.0.0.1:7899\r\nProxyEnable    REG_DWORD    0x1\r\n';
+ }});assert.equal(value,'http://127.0.0.1:7899');assert.equal(calls,1);
+});
+test('disabled, missing and failed system discovery keep existing direct-route fallback',()=>{
+ for(const text of ['ProxyEnable REG_DWORD 0x0\nProxyServer REG_SZ 127.0.0.1:7897','ProxyEnable REG_DWORD 0x1',''])assert.equal(readWindowsProxy({platform:'win32',run:()=>text}),'');
+ assert.equal(readWindowsProxy({platform:'win32',run:()=>{throw Error('timeout')}}),'');
+ assert.equal(readWindowsProxy({platform:'linux',run:()=>{throw Error('must not launch')}}),'');
+});
 
 test('system proxy changes, including disabled-to-enabled, expire without a service restart',()=>{
   let time=0,value='',reads=0;const resolver=createProxyResolver({env:{},readSystem:()=>{reads++;return value;},now:()=>time,ttlMs:1000});

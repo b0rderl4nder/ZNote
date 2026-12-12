@@ -5,15 +5,22 @@ const cancelled=()=>Object.assign(new Error('已停止请求；已入库内容�
 export class TaskStore {
   constructor({limit=1000,history=100}={}) {
     this.limit=limit;this.history=history;this.jobs=new Map();this.listeners=new Set();this.lanes=new Set();this.closed=false;this.changes=0;
-    this.remote={imports:[],captures:[],exports:[],backup:null,error:null,downloadError:null,loaded:false};this.watchers=0;this.refreshRemote=()=>{};
-    this.snapshot={jobs:[],changes:0,remote:this.remote};
+    this.remote={imports:[],captures:[],exports:[],backup:null,error:null,downloadError:null,loaded:false};this.watchers=0;this.liveWatchers=0;this.refreshRemote=()=>{};
+    this.changedCollections=[];this.snapshot={jobs:[],changes:0,changedCollections:[],remote:this.remote};
   }
   subscribe=fn=>{this.listeners.add(fn);return()=>this.listeners.delete(fn)};
   getSnapshot=()=>this.snapshot;
-  emit(){this.snapshot={jobs:[...this.jobs.values()].map(({runner,resolve,promise,controller,result,...row})=>row).reverse(),changes:this.changes,remote:this.remote};for(const fn of this.listeners)fn();}
+  contentChanged(collections){this.changes++;this.changedCollections=[...new Set(collections.map(id=>id||'unfiled'))];}
+  emit(){this.snapshot={jobs:[...this.jobs.values()].map(({runner,resolve,promise,controller,result,...row})=>row).reverse(),changes:this.changes,changedCollections:this.changedCollections,remote:this.remote};for(const fn of this.listeners)fn();}
   setRemote(value){
     const next={...this.remote,...value,loaded:true};
-    if(this.remote.loaded)for(const kind of ['imports','captures']){const previous=new Map((this.remote[kind]||[]).map(j=>[j.id,j.status]));if((next[kind]||[]).some(j=>j.status==='completed'&&previous.get(j.id)!=='completed'))this.changes++;}
+    const changed=[];
+    if(this.remote.loaded)for(const kind of ['imports','captures']){
+      const previous=new Map((this.remote[kind]||[]).map(j=>[j.id,j.status]));
+      const openingHistory=kind==='captures' && next.captureHistory && !this.remote.captureHistory;
+      for(const job of next[kind]||[])if(job.status==='completed' && previous.get(job.id)!=='completed' && (!openingHistory || previous.has(job.id)))changed.push(job.collection_id);
+    }
+    if(changed.length)this.contentChanged(changed);
     this.remote=next;this.emit();
   }
   result(id){return this.jobs.get(id)?.result;}
@@ -35,7 +42,7 @@ export class TaskStore {
       const result=await job.runner({signal:job.controller.signal,update:patch=>{if(job.status==='running'&&!job.controller.signal.aborted){Object.assign(job,patch);this.emit();}}});
       // A response that confirmed saving wins over a simultaneous cancel click.
       job.status='completed';job.progress=100;job.message=job.done_message||'已完成';job.item_id=result?.id&&job.type==='upload'?result.id:undefined;job.file_id=job.type==='backup'?result?.id:undefined;
-      if(job.type==='upload')this.changes++;
+      if(job.type==='upload')this.contentChanged([job.collection_id]);
       job.result=result;job.duplicate=!!result?.duplicate;job.resolve({ok:true,value:result});job.runner=null;
     }catch(error){job.status=error.name==='AbortError'?'cancelled':'failed';job.message=error.name==='AbortError'?(job.type==='upload'?'已停止上传请求；已入库内容不会回退':'已停止请求'):job.type==='backup'&&error.name==='TypeError'?'未确认备份结果，请检查服务器备份记录后重试':error.message||'任务失败';job.resolve({ok:false,error});}
     finally{job.finished_at=new Date().toISOString();job.controller=null;job.resolve=null;job.promise=null;this.lanes.delete(lane);this.prune();this.emit();this.pump();}

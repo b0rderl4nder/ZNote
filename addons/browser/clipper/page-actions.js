@@ -29,10 +29,10 @@ export async function pageAction(message, sender) {
   }
   if (message.type === 'region-capture-selection') return {item:await finishCaptureRegion(tab,message.selection)};
   switch (message.action) {
-    case 'work': return {job:await collectGallery(tab,tab.url,{dedupe:true})};
+    case 'work': return {job:await collectGallery(tab,tab.url,{dedupe:!message.repeat,repeat:message.repeat,previousId:message.previousId})};
     case 'link':
       if(typeof message.text!=='string'||message.text.length>10000)throw Error('作品链接或分享文字过长');
-      return {job:await collectGallery(tab,message.text,{dedupe:true})};
+      return {job:await collectGallery(tab,message.text,{dedupe:!message.repeat,repeat:message.repeat,previousId:message.previousId})};
     case 'video': return {job:await collectVideo(tab)};
     case 'region': return await startCaptureRegion(tab);
     case 'screenshot': return {item:await record(()=>capturePage(tab))};

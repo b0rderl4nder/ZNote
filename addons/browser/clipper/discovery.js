@@ -286,6 +286,19 @@ export async function discover(message, sender) {
     }
     if (message.type === "media-stop") state.enabled = false;
     if (message.type === "media-clear") state.resources = [];
+    if (message.type === 'media-hls-snapshot' && state.enabled && sender.frameId === 0) {
+      const page = new URL(tab.url), url = new URL(message.url);
+      const id = page.pathname.match(/^\/video\/(\d+)(?:\/|$)/)?.[1];
+      if (page.protocol !== 'https:' || !/^topfaps\.com$/i.test(page.hostname.replace(/^www\./, '')) ||
+          sender.url !== tab.url || !id || url.origin !== page.origin ||
+          url.pathname !== `/m3u8/${id}.m3u8` ||
+          typeof message.playlist !== 'string' || message.playlist.length > 256 * 1024 ||
+          !message.playlist.trimStart().startsWith('#EXTM3U'))
+        throw new Error('播放列表来源无效');
+      const resource = addResource(state, { url: url.href, kind: 'hls', mime: 'application/vnd.apple.mpegurl',
+        title: state.metadata?.title || tab.title || '网页视频', source_url: tab.url, metadata_rank: 1 });
+      resource.playlist_text = message.playlist;
+    }
     if (message.type === 'media-scan' && state.enabled && sender.frameId===0 && message.metadata) {
       state.metadata={source_url:String(message.metadata.source_url||state.source_url).slice(0,4096),title:String(message.metadata.title||'').slice(0,200),author:String(message.metadata.author||'').slice(0,200),author_url:String(message.metadata.author_url||'').slice(0,4096),metadata_rank:1};
       for(const resource of state.resources)if(!resource.metadata_rank||((resource.metadata_rank||0)<=1&&!resource.author&&resource.source_url===state.metadata.source_url))addResource(state,{url:resource.url,kind:resource.kind,mime:resource.mime,...state.metadata});

@@ -124,8 +124,29 @@ export async function downloadVideo({ url, dir, signal, progress }) {
   return { path, originalname: media[0], title: String(metadata.title || '网络视频').slice(0, 200), description: String(metadata.description || '').slice(0, 100000), author: importAuthor(metadata), author_url: metadata.uploader_url || metadata.channel_url || '' };
 }
 
-export function createImportManager({ dataDir, save, downloader = downloadVideo }) {
+export function createImportManager({ dataDir, db, save, downloader = downloadVideo }) {
   const jobs = new Map(); let running = false, stopped = false, pending = Promise.resolve();
+  const prefix='video-download:';
+  const active=status=>['queued','running','saving'].includes(status);
+  function persist(job) {
+    const {controller,...record}=job;
+    db?.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(prefix+job.id,JSON.stringify(record));
+  }
+  function recover() {
+    jobs.clear();
+    if(!db)return;
+    for(const row of db.prepare("SELECT value FROM settings WHERE key GLOB 'video-download:*'").all()){
+      const job={...JSON.parse(row.value),controller:new AbortController()};
+      if(active(job.status)){
+        job.status='failed';
+        job.message='下载在服务停止时中断，可重新尝试';
+        job.finished_at=new Date().toISOString();
+        persist(job);
+      }
+      jobs.set(job.id,job);
+    }
+  }
+  recover();
   const root = resolve(dataDir, 'imports');
   const ready = (async () => {
     await mkdir(root, { recursive: true });
@@ -160,26 +181,30 @@ export function createImportManager({ dataDir, save, downloader = downloadVideo 
           // dir is created by mkdtemp beneath our dedicated imports root, never from remote metadata.
           if (dir && dirname(dir) === resolve(dataDir, 'imports')) await rm(dir, { recursive: true, force: true }).catch(() => {});
           job.finished_at = new Date().toISOString();
+          persist(job);
         }
       }
     } finally { running = false; }
   }
   return {
-    list: () => [...jobs.values()].reverse().map(publicJob),
-    get(id) { const job = jobs.get(id); if (!job) throw fail(404, '采集记录不存在，服务重启会清空记录'); return publicJob(job); },
+    list: () => [...jobs.values()].sort((a,b)=>String(b.finished_at||b.created_at).localeCompare(a.finished_at||a.created_at)).map(publicJob),
+    get(id) { const job = jobs.get(id); if (!job) throw fail(404, '采集记录不存在'); return publicJob(job); },
+    recover,
     add(input) {
       if (stopped) throw fail(503, '服务正在停止');
       if ([...jobs.values()].filter(j => ['queued','running','saving'].includes(j.status)).length >= 8) throw fail(429, '采集队列已满，请稍后再试');
       const source_url = platformUrl(input.url);
       const same = [...jobs.values()].find(j => ['queued','running','saving'].includes(j.status) && j.source_url === source_url && j.input.collection_id === input.collection_id); if (same) return publicJob(same);
-      while (jobs.size >= 50) { const old = [...jobs.values()].find(j => !['queued','running','saving'].includes(j.status)); if (!old) break; jobs.delete(old.id); }
-      const job = { id: randomUUID(), status: 'queued', message: '等待采集', source_url, created_at: new Date().toISOString(), input, controller: new AbortController() }; jobs.set(job.id, job);
+      const job = { id: randomUUID(), status: 'queued', message: '等待采集', source_url, created_at: new Date().toISOString(), input, controller: new AbortController() };
+      persist(job);
+      jobs.set(job.id, job);
       pending = Promise.resolve().then(pump); return publicJob(job);
     },
-    cancel(id) { const job = jobs.get(id); if (!job) throw fail(404, '采集记录不存在'); if (job.status === 'saving') throw fail(409, '正在入库，请等待完成'); if (['queued','running'].includes(job.status)) { job.controller.abort(); if (job.status === 'queued') { job.status = 'cancelled'; job.message = '采集已取消'; } } return publicJob(job); },
+    cancel(id) { const job = jobs.get(id); if (!job) throw fail(404, '采集记录不存在'); if (job.status === 'saving') throw fail(409, '正在入库，请等待完成'); if (['queued','running'].includes(job.status)) { job.controller.abort(); if (job.status === 'queued') { job.status = 'cancelled'; job.message = '采集已取消'; job.finished_at=new Date().toISOString(); persist(job); } } return publicJob(job); },
     remove(id) {
       const job=jobs.get(id);if(!job)throw fail(404,'采集记录不存在');
       if(!['completed','failed','cancelled'].includes(job.status))throw fail(409,'请等待任务结束后再移除记录');
+      db?.prepare('DELETE FROM settings WHERE key=?').run(prefix+id);
       jobs.delete(id);return {removed:true};
     },
     retry(id) {
@@ -187,9 +212,9 @@ export function createImportManager({ dataDir, save, downloader = downloadVideo 
       if(!['failed','cancelled'].includes(job.status))throw fail(409,'只有失败或取消的采集任务可以重试');
       const previous=jobs.get(job.retried_as);
       if(previous)return publicJob(previous);
-      const next=this.add({...job.input,url:job.source_url});job.retried_as=next.id;job.message='已重新提交，请查看后续采集任务';return next;
+      const next=this.add({...job.input,url:job.source_url});job.retried_as=next.id;job.message='已重新提交，请查看后续采集任务';persist(job);return next;
     },
-    async cancelAll() { for (const job of jobs.values()) { if (job.status === 'queued') { job.status = 'cancelled'; job.message = '备份恢复中，采集已取消'; } job.controller.abort(); } while (running) await new Promise(r => setTimeout(r, 25)); },
+    async cancelAll() { for (const job of jobs.values()) { if (job.status === 'queued') { job.status = 'cancelled'; job.message = '备份恢复中，采集已取消'; job.finished_at=new Date().toISOString(); persist(job); } job.controller.abort(); } while (running) await new Promise(r => setTimeout(r, 25)); },
     async stop() { stopped = true; for (const job of jobs.values()) job.controller.abort(); while (running) await new Promise(r => setTimeout(r, 25)); await pending; await ready.catch(() => {}); },
   };
 }

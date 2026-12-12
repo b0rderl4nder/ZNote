@@ -1,3 +1,4 @@
+import {captureRecords} from './helpers/capture-records.js';
 // Authorized retry of the specified existing cloud tasks. Preserves their IDs,
 // destinations, resulting media and source; removes only its own temporary auth.
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import {proxyAgent,proxyUrl} from '../server/network-proxy.js';
 assert.ok(process.argv.includes('--live'));
 const ids=process.argv.filter(s=>s.startsWith('--source-job=')).map(s=>s.slice(13));assert.ok(ids.length);
 const dir=await mkdtemp(resolve('artifacts/capture-doh-recovery-')),config=JSON.parse(await readFile('data/cloudflare-collector/config.json','utf8')),db=new DatabaseSync('data/znote.sqlite');db.exec('PRAGMA busy_timeout=5000');
-const pin=db.prepare("SELECT value FROM settings WHERE key='password'").get()?.value,baseline=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get().value),report={jobs:[],ui:[]};
+const pin=db.prepare("SELECT value FROM settings WHERE key='password'").get()?.value,baseline=captureRecords(db),report={jobs:[],ui:[]};
 const selected=ids.map(id=>{const job=baseline.find(j=>j.id===id);assert.ok(job&&/^cf:[a-f0-9-]{36}$/.test(job.request_id));assert.ok(['failed','completed'].includes(job.status));return job});
 const tokenId=randomUUID(),token='zn_'+randomBytes(32).toString('hex');db.prepare('INSERT INTO tokens VALUES(?,?,?,?,?,?,?)').run(tokenId,'DoH 原任务验收临时授权',createHash('sha256').update(token).digest('hex'),'admin','session',new Date().toISOString(),new Date(Date.now()+1800000).toISOString());
 let cookie,context,browser;const completed=[];
@@ -38,7 +39,7 @@ try{
   assert.equal(actual.status,'completed');const item=await local('/api/items/'+actual.item_id);assert.equal(item.kind,'video');assert.ok(item.bytes>1000&&item.duration>0);assert.ok(item.source_url);assert.equal(item.collection_id,original.input.collection_id);
   const response=await fetch(config.local_origin+item.url,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(60000)});assert.ok(response.ok);let bytes=0;const hash=createHash('sha256');for await(const chunk of response.body){bytes+=chunk.length;hash.update(chunk)}assert.equal(bytes,item.bytes);assert.equal(hash.digest('hex'),db.prepare('SELECT hash FROM items WHERE id=?').get(item.id).hash);
   const range=await fetch(config.local_origin+item.url,{headers:{Authorization:'Bearer '+token,Range:'bytes=0-1023'}});assert.equal(range.status,206);assert.equal((await range.arrayBuffer()).byteLength,1024);
-  const same=JSON.parse(db.prepare("SELECT value FROM settings WHERE key='mobile_captures_v1'").get().value).filter(j=>j.request_id===original.request_id);assert.equal(same.length,1);assert.equal(same[0].id,original.id);
+  const same=captureRecords(db).filter(j=>j.request_id===original.request_id);assert.equal(same.length,1);assert.equal(same[0].id,original.id);
   Object.assign(entry,{title:item.title,itemId:item.id,bytes,duration:item.duration,sourcePreserved:true,hashVerified:true,range:true,originalTaskRetained:true});completed.push(item);
  }
  // Playback/UI runs only after the server has finished its anonymous parsing

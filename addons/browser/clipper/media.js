@@ -11,7 +11,7 @@ import { packageHls, MAX_BYTES } from "./hls-package.js";
 import { blockedSite } from './site-policy.js';
 const $ = (id) => document.getElementById(id),
   ticket = new URL(location.href).searchParams.get("id");
-let resource, controller, hls, objectURL;
+let resource, controller, hls, objectURL, previewManifestURL;
 async function renderMode(){const config=await settings();$('download').hidden=config.saveAction!=='download';$('save').hidden=config.saveAction!=='save';}
 await renderMode();
 chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.saveAction)renderMode();});
@@ -48,6 +48,7 @@ async function process(action) {
         signal: controller.signal,
         onProgress: report,
         quality: Number($("quality").value),
+        initialManifest: resource.playlist_text,
       });
       const form = new FormData();
       for (const [name, blob] of bundle.files) form.append("files", blob, name);
@@ -144,7 +145,9 @@ try {
           xhr.withCredentials = true;
         },
       });
-      hls.loadSource(resource.url);
+      if (resource.playlist_text)
+        previewManifestURL = URL.createObjectURL(new Blob([resource.playlist_text], { type: 'application/vnd.apple.mpegurl' }));
+      hls.loadSource(previewManifestURL || resource.url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         const variants = [...hls.levels].sort((a, b) => b.bitrate - a.bitrate);
@@ -196,4 +199,5 @@ window.addEventListener("pagehide", () => {
   controller?.abort();
   hls?.destroy();
   if (objectURL) URL.revokeObjectURL(objectURL);
+  if (previewManifestURL) URL.revokeObjectURL(previewManifestURL);
 });

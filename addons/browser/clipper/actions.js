@@ -4,6 +4,10 @@ import {youtubeVideoId} from './youtube-url.js';
 import {validateYoutubeResource} from './youtube-formats.js';
 import {youtubePlaybackRequest} from './youtube-session.js';
 import {startMediaTask, downloadJob, getDownloadJob} from './media-tasks.js';
+import {readTaskTabMetadata} from './task-metadata.js';
+import {captureSourceKey} from './vendor/capture-source.js';
+import {listCaptureReceipts,capturePending} from './capture-receipts.js';
+import {requestAt} from './connection-routes.js';
 export async function captureJob(id, tabId) {
   return await getDownloadJob(id,tabId) || await api('/api/captures/'+encodeURIComponent(id));
 }
@@ -19,7 +23,7 @@ export async function record(operation) {
     const item = await operation();
     if(item.kind==='remote-capture'){await chrome.storage.local.set({lastResult:{ok:true,message:'已加入远程图片采集，可在任务中查看进度',time:Date.now()}});await chrome.action.setBadgeText({text:'…'});return item;}
     if (item.kind === 'download') return item;
-    await chrome.storage.local.set({ lastResult: { ok: true, message: item.duplicate ? '此知识库已收录，已补充来源' : '已保存到知识库', itemId: item.id, time: Date.now() } });
+    await chrome.storage.local.set({ lastResult: { ok: true, message: item.duplicate ? '此知识库已收录，已补充来源' : '已保存到知识库', itemId: item.id, title:item.group_title||item.title, server:item.connection?.server, time: Date.now() } });
     await chrome.action.setBadgeBackgroundColor({ color: '#5865ce' }); await chrome.action.setBadgeText({ text: '✓' });
     return item;
   } catch (error) {
@@ -83,15 +87,26 @@ export async function cropScreenshot(blob, region) {
   } finally { image.close(); }
 }
 export async function captureRegion(tab) {
-  let selected;
-  try { selected=await chrome.tabs.sendMessage(tab.id,{type:'select-capture-region'},{frameId:0}); }
-  catch { throw Error('此页面尚不能框选截图，请刷新网页后重试'); }
+  const selected=await requestRegion(tab,'select-capture-region');
   return finishCaptureRegion(tab,selected);
 }
+async function requestRegion(tab,type) {
+  const send=()=>chrome.tabs.sendMessage(tab.id,{type},{frameId:0});
+  try { return await send(); }
+  catch(error) {
+    const missing=/Receiving end does not exist|Could not establish connection|message port closed/i.test(error.message);
+    if(!missing||!/^https?:/i.test(tab.url||''))throw Error('当前网页无法打开框选截图');
+    // Tabs opened before an extension reload can lack the current listener.
+    const current=await chrome.tabs.get(tab.id);
+    if(current.url!==tab.url)throw Error('页面已切换，请重新点击框选截图');
+    try{
+      await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},files:['region-capture.js']});
+      return await send();
+    }catch{throw Error('当前网页不允许框选截图，请在普通网页中使用');}
+  }
+}
 export async function startCaptureRegion(tab) {
-  let result;
-  try{result=await chrome.tabs.sendMessage(tab.id,{type:'select-capture-region-start'},{frameId:0});}
-  catch{throw Error('此页面尚不能框选截图，请刷新网页后重试');}
+  const result=await requestRegion(tab,'select-capture-region-start');
   if(!result?.ok)throw Error(result?.error||'框选界面未能打开，请刷新网页后重试');
   return {started:true};
 }
@@ -113,19 +128,19 @@ export async function collectVideo(tab, url = tab.url) {
   const config = await settings();
   assertSiteAllowed(tab?.url, config);
   if(youtubeVideoId(url)&&youtubeVideoId(url)===youtubeVideoId(tab?.url))return collectYoutube(tab,config);
-  if(config.saveAction==='download')return downloadTask({id:url,kind:'work',text:url,title:tab.title||'作品视频',source_url:url,videoOnly:true},tab,config);
+  const preview = await readTaskTabMetadata(tab,url);
+  if(config.saveAction==='download')return downloadTask({id:url,kind:'work',text:url,title:preview.title||'作品视频',thumbnail:preview.thumbnail,source_url:url,videoOnly:true},tab,config);
   try {
-    const job = await api('/api/imports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, request_id:'clipper-video-'+crypto.randomUUID(), collection_id: config.collection_id || null, tags: config.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }) },config);
+    const job = await api('/api/imports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url, request_id:'clipper-video-'+crypto.randomUUID(), collection_id: config.collection_id || null, tags: config.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean) }) },config,preview);
     // The server owns long downloads; closing the popup or suspending the worker is safe.
-    await chrome.storage.local.set({ lastImport: { id: job.id, server: job.connection?.server||serverUrlForJob(config.server), kind:job.connection?.kind||'imports' } });
-    await chrome.action.setBadgeText({ text: '…' });
+    await chrome.storage.local.set({ lastImport: { id: job.id, server: job.connection?.server||serverUrlForJob(config.server), kind:job.connection?.kind||'imports', title:job.title, source:job.source_url } });
     return job;
   } catch (e) {
     await chrome.storage.local.set({ lastResult: { ok: false, message: e.message, time: Date.now() } });
     await chrome.action.setBadgeText({ text: '!' }); throw e;
   }
 }
-export async function collectGallery(tab, text = tab?.url, { dedupe = false, browserHtml = '', browserPost = null } = {}) {
+export async function collectGallery(tab, text = tab?.url, { dedupe = false, browserHtml = '', browserPost = null, browserHint = null, repeat, previousId } = {}) {
   try {
     const config = await settings();
     const value = String(text || '').trim();
@@ -133,25 +148,63 @@ export async function collectGallery(tab, text = tab?.url, { dedupe = false, bro
     const source = value.match(/https?:\/\/[^\s<>"\u200b]+/i)?.[0] || value;
     assertSiteAllowed(source, config);
     if(youtubeVideoId(source)&&youtubeVideoId(source)===youtubeVideoId(tab?.url))return collectYoutube(tab,config);
-    if(!browserPost&&tab?.id&&/^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[\w]+\/status\/\d+(?:[/?#]|$)/i.test(source)){
+    const route=repeat&&config.saveAction==='save'?await connection(config):config;
+    if(repeat==='check'&&config.saveAction==='save'&&!route.remote){
+      const params=new URLSearchParams({source});
+      if(config.collection_id)params.set('collection_id',config.collection_id);
+      const {job}=await requestAt(route,'/api/captures?'+params);
+      if(job?.repeat_required)return job;
+    }
+    if(!route.remote&&!browserPost&&!browserHint&&tab?.id&&/^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/[\w]+\/status\/\d+(?:[/?#]|$)/i.test(source)){
       const id=source.match(/\/status\/(\d+)/)?.[1],tabs=await chrome.tabs.query({url:['https://*.x.com/*','https://*.twitter.com/*']});
       const candidates=[tab,...tabs.filter(t=>t.id!==tab.id&&t.url?.match(/\/status\/(\d+)/)?.[1]===id)];let pageError;
       for(const candidate of candidates){
         const result=await chrome.tabs.sendMessage(candidate.id,{type:'x-post-page',url:source},{frameId:0}).catch(()=>null);
-        if(result?.ok&&result.browserPost){browserPost=result.browserPost;break;}if(result?.error)pageError=result.error;
+        if(result?.ok&&result.browserPost){browserPost=result.browserPost;browserHint=null;break;}
+        if(result?.error)pageError=result.error;
+        if(result?.browserHint)browserHint=result.browserHint;
       }
-      if(!browserPost&&pageError)throw Error(pageError);
+      if(!browserPost&&!browserHint&&pageError&&repeat!=='resume')throw Error(pageError);
     }
-    if (!browserHtml && tab?.id && /^https:\/\/www\.xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f\d]+(?:[/?#]|$)/i.test(source)) {
+    if (!route.remote && !browserHtml && tab?.id && /^https:\/\/www\.xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f\d]+(?:[/?#]|$)/i.test(source)) {
       // Reuse the logged-in page's complete work data for the popup and link
       // entry as well as the per-post button. Server-only HTML can be gated.
       const result = await chrome.tabs.sendMessage(tab.id, { type: 'post-capture-page', url: source }, { frameId: 0 }).catch(() => null);
       if (result?.ok) browserHtml = result.pageHtml || '';
     }
-    if(config.saveAction==='download')return downloadTask({id:source,kind:'work',text:value,browserHtml,browserPost,title:tab.title||'网页作品',source_url:source},tab,config);
-    const requestId = dedupe
-      ? `clipper-${/^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\//.test(source)?(browserPost?.video?'x-video-v2':'x'):/^https:\/\/www\.xiaohongshu\.com\//.test(source)?'xhs':'work'}-${Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${source}\n${config.collection_id || ''}`)))).map(byte => byte.toString(16).padStart(2, '0')).join('').slice(0, 32)}`
-      : `clipper-gallery-${crypto.randomUUID()}`;
+    const preview = await readTaskTabMetadata(tab,source);
+    const sourceKey=captureSourceKey(source)||source;
+    if(config.saveAction==='download')return downloadTask({id:sourceKey,kind:'work',text:value,browserHtml,browserPost,browserHint,title:preview.title||'网页作品',thumbnail:preview.thumbnail,source_url:source},tab,config);
+    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([sourceKey,config.collection_id||null])));
+    const workId='clipper-work-v3-'+Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('');
+    return await navigator.locks.request(workId,async()=>{
+    const requestId=repeat==='restart'?'clipper-repeat-'+crypto.randomUUID():workId;
+    if(repeat&&route.remote) {
+      const {jobs}=await requestAt(route,'/api/captures');
+      const matching=(jobs||[]).filter(row=>captureSourceKey(row.source_url)===sourceKey&&(row.collection_id||null)===(config.collection_id||null));
+      const active=matching.find(row=>capturePending(row.status));
+      const prior=repeat==='check'?active||matching[0]:matching.find(row=>row.id===previousId);
+      if(repeat!=='check'&&!prior)throw Error('原采集记录已失效，请重新确认来源和知识库');
+      if(prior&&(repeat==='check'||repeat==='restart'&&(active||prior.status!=='completed'))){
+        const job=active||prior,ref={server:route.server,kind:'captures',time:Date.now()};
+        await chrome.storage.local.set({['captureRoute:captures:'+job.id]:ref});
+        return {...job,repeat_required:true};
+      }
+      if(repeat==='resume'){
+        const ref={server:route.server,kind:'captures',time:Date.now()};
+        await chrome.storage.local.set({['captureRoute:captures:'+prior.id]:ref});
+        if(active||prior.status!=='failed')return active||prior;
+        return api('/api/captures/'+prior.id+'/retry',{method:'POST'},config);
+      }
+    }
+    const existing=!repeat&&(await listCaptureReceipts()).find(row=>row.kind==='captures'&&row.jobId&&['running','queued'].includes(row.state)
+      &&(row.collection_id||null)===(config.collection_id||null)&&captureSourceKey(row.source)===sourceKey);
+    if(existing){
+      try{return await api('/api/captures/'+existing.jobId,{},config);}
+      catch(error){
+        if(error.status!==404)return {id:existing.jobId,status:existing.state,message:existing.message};
+      }
+    }
     let job = await api('/api/captures', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -162,14 +215,20 @@ export async function collectGallery(tab, text = tab?.url, { dedupe = false, bro
         collection_id: config.collection_id || null,
         tags: config.tags.split(/[,，]/).map(t => t.trim()).filter(Boolean),
         request_id: requestId,
+        ...(repeat?{repeat,previous_id:previousId}:{}),
         ...(browserHtml ? { browser_html: browserHtml } : {}),
         ...(browserPost ? { browser_post: browserPost } : {}),
+        ...(browserHint ? { browser_hint: browserHint } : {}),
       }),
-    },config);
-    if (dedupe && job.status === 'failed') job = await api(`/api/captures/${job.id}/retry`, { method: 'POST' });
-    await chrome.storage.local.set({ lastCapture: { id: job.id, server: job.connection?.server||serverUrlForJob(config.server), kind:'captures', time: Date.now() } });
-    await chrome.action.setBadgeText({ text: '…' });
+    },route,preview);
+    if(job.repeat_required)return job;
+    if (dedupe && job.status === 'failed') {
+      try {job=await api(`/api/captures/${job.id}/retry`,{method:'POST'},config);}
+      catch(error){if(error.status!==409)throw error;job=await api(`/api/captures/${job.id}`,{},config);}
+    }
+    await chrome.storage.local.set({ lastCapture: { id: job.id, server: job.connection?.server||serverUrlForJob(config.server), kind:'captures', title:job.title, source:job.source_url||source, time: Date.now() } });
     return job;
+    });
   } catch (e) {
     await chrome.storage.local.set({ lastResult: { ok: false, message: e.message, time: Date.now() } });
     await chrome.action.setBadgeText({ text: '!' });

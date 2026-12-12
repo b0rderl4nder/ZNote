@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ensureCollectionEmojis } from './collection-emojis.js';
+import { catalogIndex } from './catalog-sql.js';
 
 export function openDatabase(dir) {
   const db = openLegacyDatabase(dir);
@@ -73,6 +74,8 @@ export function openDatabase(dir) {
         PRAGMA user_version=15; COMMIT`);
     } catch(e) { db.exec('ROLLBACK');db.close();throw e; }
   }
+  // Derived, non-unique index. Existing v15 databases and backups stay compatible.
+  db.exec(catalogIndex);
   ensureCollectionEmojis(db);
   return db;
 }

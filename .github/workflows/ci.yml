@@ -29,3 +29,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Exercise extension entry points in Edge
+        if: runner.os == 'Windows'
+        run: |
+          npm run clipper:build
+          node tests/clipper-region-reload-ui.mjs
+          node tests/global-capture-ui.mjs

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer,request} from 'node:http';
+import {EventEmitter} from 'node:events';
 import {mkdtemp} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import sharp from 'sharp';
@@ -49,7 +50,41 @@ test('a DNS retry returning any private address cannot reach the resource, even 
  const fetch=createCaptureDocumentFetcher({resolveHost,proxyAgent:()=>assert.fail('Must validate before proxy selection'),request:()=>assert.fail('Must not request private target')});await assert.rejects(fetch('https://work.example/share',new AbortController().signal),/内网/);assert.equal(calls,2);
 });
 test('403 verification responses are not turned into automatic network retries',async()=>{
- let requests=0;await fixture((_req,res)=>{requests++;res.writeHead(403);res.end()},async connect=>{const fetch=createCaptureDocumentFetcher({resolveHost:async()=>publicResult,proxyAgent:()=>undefined,request:connect});await assert.rejects(fetch('https://work.example/share',new AbortController().signal),/HTTP 403/);assert.equal(requests,1)});
+ let requests=0;await fixture((_req,res)=>{requests++;res.writeHead(403);res.end()},async connect=>{
+  const fetch=createCaptureDocumentFetcher({resolveHost:async()=>[...publicResult,{address:'93.184.216.35',family:4}],proxyAgent:()=>undefined,request:connect});
+  await assert.rejects(fetch('https://ex.moonchan.xyz/g/123456/abcdef/',AbortSignal.timeout(1000)),/HTTP 403/);
+  assert.equal(requests,1);
+ });
+});
+test('Moonchan is read directly and a redirect to a different site or gallery is rejected before following it',async()=>{
+ const redirects=['https://chatto.moonchan.xyz/','/g/654321/fedcba/'];
+ await fixture((_req,res)=>{res.writeHead(302,{Location:redirects.shift()});res.end()},async connect=>{
+  const hosts=[];
+  const fetch=createCaptureDocumentFetcher({resolveHost:async host=>{hosts.push(host);return publicResult;},
+   proxyAgent:()=>assert.fail('Moonchan should use the validated direct connection'),request:connect});
+  for(let index=0;index<2;index++)await assert.rejects(fetch('https://ex.moonchan.xyz/g/123456/abcdef/',AbortSignal.timeout(1000)),/跳转到了其他页面/);
+  assert.deepEqual(hosts,['ex.moonchan.xyz','ex.moonchan.xyz']);
+ });
+});
+test('Moonchan switches validated addresses when TCP connects but TLS stalls and reuses the working route',async()=>{
+ const alternate={address:'93.184.216.35',family:4},addresses=[...publicResult,alternate],attempts=[];
+ await fixture((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<h1>作品</h1>')},async connect=>{
+  const fetch=createCaptureDocumentFetcher({resolveHost:async()=>addresses,connectTimeoutMs:35,timeoutMs:800,
+   proxyAgent:()=>assert.fail('Moonchan should remain direct'),request:(url,options,callback)=>{
+    let target;
+    options.lookup(url.hostname,{},(error,address)=>{assert.ifError(error);target=address;});
+    attempts.push(target);
+    if(target===alternate.address)return connect(url,options,callback);
+    const req=new EventEmitter(),socket=new EventEmitter();
+    req.end=()=>{req.emit('socket',socket);socket.emit('connect');};
+    req.destroy=error=>{req.emit('error',error);req.emit('close');};
+    return req;
+   }});
+  const source='https://ex.moonchan.xyz/g/123456/abcdef/';
+  assert.match((await fetch(source,AbortSignal.timeout(1500))).buffer.toString(),/作品/);
+  await fetch(source+'?p=1',AbortSignal.timeout(1000));
+  assert.deepEqual(attempts,[publicResult[0].address,alternate.address,alternate.address]);
+ });
 });
 test('image DNS retries stay inside the same download and still validate the recovered address',async()=>{
  let calls=0,requests=0;await fixture((_req,res)=>{requests++;res.writeHead(200,{'Content-Type':'image/png'});res.end('image')},async connect=>{const fetch=createRemoteImageFetcher({lookup:async()=>{if(++calls===1)throw dnsError('ENOTFOUND');return publicResult},request:connect,proxyAgent:()=>undefined});assert.equal((await fetch('https://image.example/picture')).toString(),'image');assert.equal(calls,2);assert.equal(requests,1)});

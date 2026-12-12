@@ -112,13 +112,22 @@
     const linkToggle=document.createElement('button');linkToggle.type='button';linkToggle.className='link-toggle';linkToggle.textContent='粘贴作品链接';linkToggle.setAttribute('aria-expanded','false');menu.append(linkToggle);
     const linkForm=document.createElement('form');linkForm.className='link-form';linkForm.hidden=true;linkForm.innerHTML='<textarea aria-label="作品链接或分享文字" placeholder="粘贴链接或整段分享文字"></textarea><button type="submit">采集链接中的作品</button>';menu.append(linkForm);
     linkToggle.onclick=()=>{linkForm.hidden=!linkForm.hidden;linkToggle.setAttribute('aria-expanded',String(!linkForm.hidden));if(!linkForm.hidden)linkForm.querySelector('textarea').focus();};
-    linkForm.onsubmit=async e=>{e.preventDefault();if(!e.isTrusted)return;const input=linkForm.querySelector('textarea'),button=linkForm.querySelector('button');if(!input.value.trim()){input.focus();return;}button.disabled=true;closeMenu();try{dismissed.delete('work');globalThis.ZNotePageTools.progress('正在提交作品链接…',{key:'work'});const result=await request('page-tools-action',{action:'link',text:input.value});await track(result.job);}catch(error){notice(error.message,{error:true,key:'work'});}finally{button.disabled=false;}};
+    linkForm.onsubmit=async e=>{e.preventDefault();if(!e.isTrusted)return;const input=linkForm.querySelector('textarea'),button=linkForm.querySelector('button');if(!input.value.trim()){input.focus();return;}button.disabled=true;closeMenu();try{dismissed.delete('work');globalThis.ZNotePageTools.progress('正在提交作品链接…',{key:'work'});const job=await confirmedWork('link',input.value);if(job)await track(job);}catch(error){notice(error.message,{error:true,key:'work'});}finally{button.disabled=false;}};
     const hint=document.createElement('button');hint.type='button';hint.className='help-button';hint.textContent='?';hint.setAttribute('aria-label','页面采集说明');hint.setAttribute('aria-expanded','false');menu.querySelector('.menu-heading').append(hint);
     const help=menu.querySelector('.help');help.textContent='采集当前作品支持 X、小红书、B 站及能公开读取的图集和网页；需要登录的作品可用页面正文或媒体嗅探。框选截图：拖动选择，Enter 保存、Esc 取消。鼠标掠过边缘 Z 页签自动展开，也可点击展开；拖动页签或把手移动，靠边松手吸附收起；方向键微调，位置自动记住。移开鼠标后闲置四秒自动收起，菜单和视频面板使用中保持展开。下载结束会弹出结果卡片，之后收起的页签保留文字，展开可再次查看。进度显示服务器实际阶段和数量，不估算下载百分比。';
     let pinned=false;const show=()=>{help.hidden=false;hint.setAttribute('aria-expanded','true');const a=hint.getBoundingClientRect(),b=help.getBoundingClientRect();help.style.left=Math.max(8,Math.min(a.left,innerWidth-b.width-8))+'px';help.style.top=Math.max(8,Math.min(a.top>b.height+16?a.top-b.height-8:a.bottom+8,innerHeight-b.height-8))+'px';},hide=()=>{help.hidden=true;hint.setAttribute('aria-expanded','false');};
     hint.onclick=()=>{pinned=!pinned;pinned?show():hide();};hint.onpointerenter=e=>{if(e.pointerType==='mouse')show();};hint.onpointerleave=e=>{if(e.pointerType==='mouse'&&!pinned)hide();};hint.onfocus=show;hint.onblur=()=>{if(!pinned)hide();};
     closeMenu=()=>{menu.hidden=true;more.setAttribute('aria-expanded','false');pinned=false;hide();};
     document.addEventListener('pointerdown',e=>{if(!e.composedPath().includes(host))closeMenu();},true);
+    let expandedByTouch;
+    root.addEventListener('click',event=>{
+      // The compatibility click can land on a different button now that the dock is wider.
+      if(!expandedByTouch||!event.isTrusted||event.detail===0||!(event.pointerType==='touch'||event.sourceCapabilities?.firesTouchEvents))return;
+      const {x,y,until}=expandedByTouch;
+      expandedByTouch=null;
+      if(performance.now()>until||Math.hypot(event.clientX-x,event.clientY-y)>5)return;
+      event.preventDefault();event.stopImmediatePropagation();
+    },true);
     for(const handle of [drag,tab]){
       handle.onpointerdown=e=>{if(!e.isTrusted||e.button!==0||dragging)return;clearTimeout(hoverTimer);hoverSuppressed=true;clearTimeout(idleTimer);if(handle===drag)e.preventDefault();const b=host.getBoundingClientRect();dragging={id:e.pointerId,x:e.clientX,y:e.clientY,left:b.left,top:b.top,moved:false,original:position&&{...position}};handle.setPointerCapture(e.pointerId);};
       handle.onpointermove=e=>{if(!dragging||e.pointerId!==dragging.id)return;if(!dragging.moved&&Math.hypot(e.clientX-dragging.x,e.clientY-dragging.y)<5)return;e.preventDefault();dragging.moved=true;bar.dataset.dragging='true';place({x:dragging.left+e.clientX-dragging.x,y:dragging.top+e.clientY-dragging.y});};
@@ -127,7 +136,10 @@
         const previous=dragging;dragging=null;delete bar.dataset.dragging;
         // Touch capture can omit the compatibility click after a moved window.
         // Activate a stationary trusted touch on release; ignore its later click.
-        if(!previous.moved&&e.type==='pointerup'&&e.pointerType==='touch'&&handle===tab){suppressTabClick=true;setTimeout(()=>suppressTabClick=false,250);expand();}
+        if(!previous.moved&&e.type==='pointerup'&&e.pointerType==='touch'&&handle===tab){
+          expandedByTouch={x:e.clientX,y:e.clientY,until:performance.now()+350};
+          suppressTabClick=true;setTimeout(()=>suppressTabClick=false,250);expand();
+        }
         if(previous.moved){
           suppressTabClick=handle===tab&&e.type!=='pointercancel';setTimeout(()=>suppressTabClick=false,250);
           if(e.type==='pointercancel'){position=previous.original;edge=position?.edge??null;place();}
@@ -172,6 +184,7 @@
   function persistPosition(){const b=host.getBoundingClientRect();position={x:b.left,y:b.top,edge};request('page-tools-position',{position}).catch(e=>notice(e.message,{error:true,key:'tools'}));}
   function notice(message,{error=false,key='post',busy=false,download=false}={}){
     mount();
+    if(error&&!busy&&receiptOpen&&lastDownload?.status==='failed'&&lastDownload.message===message)return;
     if(download||(!busy&&['post','work'].includes(key))){
       clear(key);
       const receipt={id:crypto.randomUUID(),status:error?'failed':'complete',operation:download?'download':'save',message,updated:Date.now()};
@@ -209,7 +222,8 @@
   }
   function openReceipt(){receiptOpen=true;refresh();scheduleReceiptHide();}
   function showReceipt(receipt){
-    if(!receipt||lastDownload?.id===receipt.id||lastDownload?.updated>receipt.updated)return;
+    if(!receipt||lastDownload?.updated>receipt.updated||(lastDownload?.id===receipt.id&&lastDownload.status===receipt.status))return;
+    if(!feedback.hidden&&text.textContent===receipt.message)clear();
     lastDownload=receipt;
     const label=receipt.operation==='save'?{complete:'入库成功',failed:'入库失败',stopped:'入库已停止'}[receipt.status]:{complete:'下载完成',failed:'下载失败',stopped:'下载已停止'}[receipt.status];
     receiptCard.querySelector('button').setAttribute('aria-label',receipt.operation==='save'?'关闭入库提示':'关闭下载提示');
@@ -233,16 +247,46 @@
   function reportDownload(job){
     showReceipt({...job,status:job.status==='completed'?'complete':job.status});
   }
+  async function confirmedWork(action,text){
+    let {job}=await request('page-tools-action',{action,text,repeat:'check'});
+    while(job?.repeat_required){
+      const choice=await globalThis.ZNoteConfirmRepeat(job,root);
+      if(choice==='view')return job;
+      if(!choice){clear('work');return null;}
+      ({job}=await request('page-tools-action',{action,text,repeat:choice,previousId:job.id}));
+    }
+    return job;
+  }
   async function track(job,kind='captures'){
     if(['download','media'].includes(job?.kind))kind=job.kind;
     const started=Date.now();
-    while(['queued','running'].includes(job?.status)){
-      if(lastDownload?.id!==job.id)globalThis.ZNotePageTools.progress(job.message||'等待服务器处理',{key:'work',elapsed:Math.floor((Date.now()-started)/1000)});
-      await new Promise(resolve=>setTimeout(resolve,1000));job=(await request('page-tools-status',{id:job.id,kind})).job;
-      if(!job?.status)throw Error('无法读取任务状态，可到知识库采集记录查看');
+    let misses=0;
+    while(['queued','running','saving'].includes(job?.status)){
+      if(lastDownload?.id===job.id&&lastDownload.status==='failed'&&!lastDownload.dismissed)dismissReceipt();
+      globalThis.ZNotePageTools.progress(`${job.message||'等待服务器处理'} · 可离开本页，在 ZNote 的「任务」查看`,{key:'work',elapsed:Math.floor((Date.now()-started)/1000)});
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      const current=await request('page-tools-status',{id:job.id,kind}).catch(()=>null);
+      if(!current?.job?.status){
+        if(++misses<4)continue;
+        clear('work');
+        notice('任务仍在后台，可在 ZNote 的「任务」查看结果。',{key:'tools'});
+        return {...job,detached:true};
+      }
+      misses=0;
+      job=current.job;
     }
     if(kind==='download'&&['completed','failed'].includes(job?.status)){clear('work');reportDownload(job);return job;}
-    if(job?.status!=='completed')throw Error(job?.message||'未返回有效采集任务，请重试');notice(job.message||'已保存到知识库',{key:'work'});return job;
+    if(['completed','failed','cancelled'].includes(job?.status)){
+      clear('work');
+      if(lastDownload?.id===job.id&&lastDownload.status===(job.status==='completed'?'complete':job.status==='cancelled'?'stopped':'failed')){
+        openReceipt();
+        return job;
+      }
+      showReceipt({id:job.id,status:job.status==='completed'?'complete':job.status==='cancelled'?'stopped':'failed',
+        operation:'save',message:job.message||'已保存到知识库',updated:Date.now()});
+      return job;
+    }
+    throw Error(job?.message||'未返回有效采集任务，请重试');
   }
   globalThis.ZNotePageTools = {
     register(key,node){mount();actions.querySelector(`[data-tool="${key}"]`)?.remove();node.dataset.tool=key;actions.insertBefore(node,key==='post'?actions.querySelector('.drag').nextSibling:more);refresh();return node;},
@@ -274,7 +318,7 @@
       work.onclick=async e=>{
         if(!e.isTrusted||e.currentTarget.disabled)return;
         const button=e.currentTarget,mode=saveAction;button.disabled=true;button.textContent='采集中…';closeMenu();
-        try{dismissed.delete('work');globalThis.ZNotePageTools.progress('正在提交当前作品…',{key:'work'});const result=await request('page-tools-action',{action:'work'});const job=await track(result.job);button.textContent=job.status==='failed'?'重试下载':job.kind==='download'?'已下载 ✓':'已保存 ✓';}
+        try{dismissed.delete('work');globalThis.ZNotePageTools.progress('正在提交当前作品…',{key:'work'});const candidate=await confirmedWork('work');if(!candidate){button.disabled=false;refreshMode();return;}const job=await track(candidate);button.textContent=job.detached?'已提交':job.status==='failed'?'重试下载':job.kind==='download'?'已下载 ✓':'已保存 ✓';}
         catch(error){button.textContent='重试采集';notice(error.message,{error:true,key:'work'});}
         finally{button.disabled=false;if(mode!==saveAction)refreshMode();}
       };
