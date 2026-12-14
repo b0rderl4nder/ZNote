@@ -1,4 +1,34 @@
 import test from 'node:test';import assert from 'node:assert/strict';import{inboxFixture}from'./helpers/cloudflare-inbox-fixture.js';
+test('favorite and remark survive pairing, legacy collectors, redelivery and retries without leaking into history',async()=>{
+ const f=await inboxFixture();
+ try{
+  const device=await(await f.call('/api/tokens','POST',{name:'手机',scope:'write'},{Cookie:await f.pair()})).json();
+  const headers={Authorization:'Bearer '+device.token},text='https://example.com/post',remark='自用备注\nhttps://example.com/reference';
+  const submit=body=>f.call('/api/captures/annotated','POST',{text,...body},headers);
+  for(const body of [{favorite:'true'},{favorite:null},{remark:['abc']},{remark:'文'.repeat(2001)}])assert.equal((await submit(body)).status,400);
+  const input={favorite:true,remark:' '+remark+' ',request_id:'android:options'};
+  const job=await(await submit(input)).json();
+  assert.equal(job.status,'queued');
+  assert.equal((await(await submit({...input,remark})).json()).id,job.id);
+  for(const mismatch of [{favorite:false},{remark:'其他备注'}])assert.equal((await submit({...input,...mismatch})).status,409);
+  const plain=await(await f.call('/api/captures','POST',{text,request_id:'android:plain'},headers)).json();
+  assert.notEqual(job.id,plain.id);
+  assert.equal((await(await submit({request_id:'android:plain',favorite:false,remark:'  '})).json()).id,plain.id);
+  const sync={collections:[],updates:[],can_claim:true,include_history:true};
+  const legacy=await(await f.connector('sync',sync)).json();
+  assert.equal(legacy.job.id,plain.id);
+  assert.match(legacy.history.jobs.find(j=>j.id===job.id).message,/更新开发机/);
+  assert.equal((await(await f.connector('sync',sync)).json()).job,null);
+  const claim=async()=>(await(await f.connector('sync',{...sync,annotated_captures:true})).json()).job;
+  const first=await claim();assert.equal(first.id,job.id);assert.equal(first.input.favorite,true);assert.equal(first.input.remark,remark);
+  await f.connector('sync',{...sync,can_claim:false,updates:[{id:job.id,lease:first.lease,status:'failed',message:'网络错误'}]});
+  const retry=await(await f.call('/api/captures/'+job.id+'/retry','POST',{},headers)).json();
+  const second=await claim();assert.equal(second.attempt,1);assert.deepEqual(second.input,first.input);
+  const list=await(await f.call('/api/captures','GET',undefined,headers)).json();
+  const details=await(await f.call('/api/captures/'+job.id,'GET',undefined,headers)).json();
+  assert.doesNotMatch(JSON.stringify([job,retry,details,list,legacy.history]),/自用备注|favorite|remark/);
+ }finally{f.sql.close();}
+});
 test('invitation GET and preview remain reusable until an explicit authorization POST',async()=>{
  const f=await inboxFixture();try{
   const code=crypto.randomUUID();await f.connector('pair',{code});

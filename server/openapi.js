@@ -792,6 +792,16 @@ weixinConfig.properties.capture_links={type:"boolean",description:"是否采集�
 const captureRequest={type:"object",required:["text"],properties:{text:{type:"string",minLength:1,maxLength:16000},collection_id:{type:"string",nullable:true},image_mode:{type:"string",enum:["group","note"],description:"省略时 X、小红书、已适配的图集和漫画章节默认 group，其他平台保留 note；group 保存图片，正文存备注，通用执行上限 10000 张，部分平台解析仍有独立页数限制；note 保存笔记和成组配图，最多 100 张。单张图片不创建单成员组。"},tags:{type:"array",maxItems:20,items:{type:"string",maxLength:40}},request_id:{type:"string",pattern:"^[a-zA-Z0-9:_-]{1,160}$"},browser_html:{type:"string",description:"浏览器扩展可选：已登录小红书单帖页面中的作品脚本，最大 1.5 MB；服务器解析为采集计划后不保存原始 HTML。"}}};
 spec.paths["/api/captures"]={get:operation("读取持久化的手机/网页采集记录",{type:"object"}),post:operation("提交分享链接，由服务器归档图文或视频",{type:"object"},{requestBody:body(captureRequest),description:"需要 write 权限。每次一个链接；最多 16 个待处理任务、100 条记录。相同 request_id 去重。202 仅代表接收，须查询直到 completed 才是入库成功。图片原文件上限 100 MB，视频上限 500 MB，图片组通用执行上限 10000 张，部分平台解析另有页数限制，正文配图最多 100 张；逐张下载与保存，平台验证或部分配图失败时记录失败，重试复用已保存配图。重启中断任务保留为 failed。",responses:{202:response({type:"object"}),...errorResponses}})};
 spec.paths["/api/captures/{id}"]={get:operation("读取采集状态、结果 item_id 或失败原因",{type:"object"},{parameters:[id]}),delete:operation("移除已完成或失败的采集记录，不删除内容",{type:"object"},{parameters:[id]})};
+captureRequest.properties.favorite={type:"boolean",description:"收藏本次保存的作品或整组媒体。未勾选时保留已有收藏。"};
+captureRequest.properties.remark={type:"string",maxLength:2000,description:"个人备注，追加到作品原文，独立于待解析的链接。"};
+spec.paths["/api/captures/annotated"]={post:spec.paths["/api/captures"].post};
+for(const path of ["/api/assets","/api/videos"]){
+  const {post}=spec.paths[path];
+  Object.assign(post.requestBody.content["multipart/form-data"].schema.properties,{
+    favorite:{type:"string",enum:["true","false"]},remark:captureRequest.properties.remark,
+  });
+  spec.paths[path+"/annotated"]={post};
+}
 spec.paths["/api/captures/{id}/retry"]={post:operation("重试失败的采集",{type:"object"},{parameters:[id]})};
   spec.paths["/api/captures/resolve"]={post:operation("仅解析作品资源供本机下载，不入库",{type:"object",properties:{plan:{type:"object"}}},{requestBody:body(captureRequest),description:"需要 write 权限。使用已有平台解析、原图候选和全部实况片段；不创建条目、采集任务或下载缓存。浏览器作品数据接受小红书单帖 browser_html（最大 1.5 MB）或 X 单帖 browser_post，两者互斥。解析最长 60 秒。"})};
 

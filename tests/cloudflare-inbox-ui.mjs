@@ -50,9 +50,32 @@ try{
   assert.equal(await reopened.locator('#status').innerText(),'');
   await reopened.screenshot({path:join(dir,(touch?'touch':'desktop')+'-authorized-recovery.png')});
   await reopened.close();
-  await page.locator('#text').fill('分享给你 https://example.com/work-'+(touch?'touch':'desktop'));await click(page.getByRole('button',{name:'提交采集'}));await page.locator('.job').first().getByText('链接已接收，等待开发机采集',{exact:true}).waitFor();
+  const remark='个人备注：查看配色',favorite=page.getByRole('checkbox',{name:'加入收藏'}),note=page.locator('#remark');
+  assert.equal(await favorite.isChecked(),false);assert.equal(await note.inputValue(),'');
+  await page.locator('#text').fill('分享给你 https://example.com/work-'+(touch?'touch':'desktop'));
+  if(touch)await click(page.locator('label.favorite'));else{await favorite.focus();await favorite.press('Space');}
+  await note.fill(remark);
+  await page.locator('#appearance').click();await page.emulateMedia({colorScheme:'dark'});
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+  assert.equal(await favorite.isChecked(),true);assert.equal(await note.inputValue(),remark);
+  await page.locator('#capture').screenshot({path:join(dir,(touch?'touch':'desktop')+'-annotations.png')});
+  await page.locator('#appearance').click();await page.emulateMedia({colorScheme:'light'});
+  const attempts=[];
+  await page.route('**/api/captures/annotated',route=>{
+    attempts.push(route.request().postDataJSON());
+    if(attempts.length===1)return route.fulfill({status:503,json:{error:'离线重试'}});
+    return route.fallback();
+  });
+  await click(page.getByRole('button',{name:'提交采集'}));
+  await page.locator('#capture-error').filter({hasText:'离线重试'}).waitFor();
+  assert.equal(await favorite.isChecked(),true);assert.equal(await note.inputValue(),remark);
+  await click(page.getByRole('button',{name:'提交采集'}));await page.locator('.job').first().getByText('链接已接收，等待开发机采集',{exact:true}).waitFor();
+  assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);
+  assert.equal(await favorite.isChecked(),false);assert.equal(await note.inputValue(),'');
+  assert.equal(await page.locator('#library').inputValue(),library.id);
   const latest=cloud.sql.prepare('SELECT id FROM relay_jobs ORDER BY created DESC LIMIT 1').get().id;await collector.step();const localId=collector.snapshot().jobs.find(j=>j.id===latest).local_id;await runtime.captures.wait(localId,AbortSignal.timeout(5000));await collector.step();await click(page.getByRole('button',{name:'刷新',exact:true}));await page.locator('.job').first().filter({has:page.locator('p',{hasText:'图片组已入库'})}).waitFor();
   const rows=runtime.db.prepare("SELECT * FROM items WHERE source_url=? AND kind='image' ORDER BY group_index").all('https://example.com/work-'+(touch?'touch':'desktop'));assert.equal(rows.length,2);assert.ok(rows.every(r=>r.collection_id===library.id&&r.content.includes('正文和来源')));assert.equal(new Set(rows.map(r=>r.group_key)).size,1);
+  assert.ok(rows.every(r=>r.favorite===1 && r.content.split(remark).length===2));
   // Native Android pairing asks for exactly this cookie-authenticated token.
   const device=await page.evaluate(async()=>{const r=await fetch('/api/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'Android 手机采集',scope:'write'})});return r.json();});assert.match(device.token,/^zn_/);
   const mobileJob=await(await cloud.call('/api/captures','POST',{text:'https://example.com/retry',collection_id:library.id,image_mode:'group',request_id:'android:'+crypto.randomUUID()},{Authorization:'Bearer '+device.token})).json();failWork=true;await collector.step();const failedLocal=collector.snapshot().jobs.find(j=>j.id===mobileJob.id).local_id;await assert.rejects(runtime.captures.wait(failedLocal,AbortSignal.timeout(5000)));await collector.step();await click(page.getByRole('button',{name:'刷新',exact:true}));await page.locator('.job[data-state=failed]').waitFor();
@@ -60,6 +83,6 @@ try{
   assert.equal(await page.locator('#capture').evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(255, 255, 255)');
   if(process.argv.includes('--docs')&&touch)await page.screenshot({path:resolve('docs/images/capture-mobile-remote.png'),fullPage:true});
   const dims=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}));assert.ok(dims.scroll<=dims.width);await page.screenshot({path:join(dir,(touch?'touch':'desktop')+'.png'),fullPage:true});
-  result.ui.push({touch,pairing:true,selectedLibrary:true,queuedWhileOffline:true,realLocalGroup:true,androidToken:true,failedRetrySameLocalId:true,noOverflow:true});await browser.close();browser=null;
+  result.ui.push({touch,pairing:true,selectedLibrary:true,queuedWhileOffline:true,realLocalGroup:true,annotations:true,androidToken:true,failedRetrySameLocalId:true,noOverflow:true});await browser.close();browser=null;
  }
 }finally{await browser?.close();for(const key of ['captures','imports','trash','backups','webhooks','weixin'])await runtime[key].stop();await new Promise(r=>server.close(r));runtime.db.close();cloud.sql.close();await writeFile(join(dir,'result.json'),JSON.stringify(result,null,2));console.log('Evidence '+dir);}

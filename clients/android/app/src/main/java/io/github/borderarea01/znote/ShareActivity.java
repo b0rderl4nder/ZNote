@@ -18,6 +18,47 @@ import java.util.concurrent.*;
 /** Receives only the content explicitly granted by the Android share sheet. */
 public class ShareActivity extends Activity {
     static volatile boolean captureVisible;
+    // The capture service and both share forms live on the :capture main thread.
+    // A receipt may arrive before the form opens or while the user is typing.
+    private static java.lang.ref.WeakReference<ShareActivity> activeForm = new java.lang.ref.WeakReference<>(null);
+    private static long receiptUntil;
+    private static boolean receiptSuccess;
+    private static Toast queuedToast;
+    private TextView receipt;
+    private final Runnable hideReceipt=()->receipt.setVisibility(View.GONE);
+
+    static boolean showPreviousResult(boolean success) {
+        receiptSuccess=success;
+        receiptUntil=SystemClock.uptimeMillis()+(success?2300:4500);
+        ShareActivity form=activeForm.get();
+        if(form==null||form.isFinishing()||form.isDestroyed())return false;
+        form.showReceipt();
+        return true;
+    }
+    private void showReceipt() {
+        receipt.removeCallbacks(hideReceipt);
+        receipt.setText(receiptSuccess?"上次采集已保存":"上次采集未完成，请查看通知");
+        receipt.setVisibility(View.VISIBLE);
+        receipt.postDelayed(hideReceipt,receiptSuccess?2300:4500);
+    }
+    private void queued(String message) {
+        queuedToast=Toast.makeText(getApplicationContext(),message,Toast.LENGTH_SHORT);
+        queuedToast.show();
+        finish();
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        if(receipt==null||isFinishing())return;
+        activeForm=new java.lang.ref.WeakReference<>(this);
+        if(queuedToast!=null){queuedToast.cancel();queuedToast=null;}
+        if(CaptureAssistService.current!=null)CaptureAssistService.current.dismissNotice();
+        if(SystemClock.uptimeMillis()<receiptUntil)showReceipt();
+    }
+    @Override protected void onStop() {
+        if(activeForm.get()==this)activeForm.clear();
+        if(receipt!=null){receipt.removeCallbacks(hideReceipt);hideReceipt.run();}
+        super.onStop();
+    }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ArrayList<Uri> files=new ArrayList<>();
@@ -26,6 +67,7 @@ public class ShareActivity extends Activity {
     private String sessionCookie="",sessionToken="";
     private String origin="",submissionOrigin="",routeLabel="",requestId=UUID.randomUUID().toString(),jobId="";
     private EditText text;
+    private CaptureOptionsForm optionsForm;
     private View emptyState;
     private Spinner collection;
     private Spinner imageMode;
@@ -109,14 +151,19 @@ public class ShareActivity extends Activity {
         if(state!=null){requestId=state.getString("requestId",requestId);jobId=state.getString("jobId","");submissionOrigin=state.getString("submissionOrigin","");uploaded=state.getInt("uploaded",0);}
         else submissionOrigin=paired;
         Intent intent=getIntent();String shared=sharedText(intent);
+        if(state!=null){
+            shared=state.getString("draftText",shared);
+            if(state.containsKey("selectedCollection"))intent.putExtra("selected_collection",state.getString("selectedCollection"));
+        }
         copyFocusDeadline=SystemClock.uptimeMillis()+8000;
         try{
             if(Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){ArrayList<Uri> values=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(values!=null)for(Uri value:values)addFile(value);}
             else if(Intent.ACTION_SEND.equals(intent.getAction()))addFile(intent.getParcelableExtra(Intent.EXTRA_STREAM));
         }catch(Exception ignored){files.clear();}
         autoShare=state==null&&CaptureAssistService.current!=null&&CaptureAssistService.current.consumeDirectShare(intent,shared,!files.isEmpty());
-        quickSave=(floating()&&intent.getBooleanExtra("quick_save",false))||autoShare;clipboardPending=floating()&&intent.getBooleanExtra("read_clipboard",false)&&state==null;
-        clipboardDeadline=SystemClock.elapsedRealtime()+CLIP_WAIT_MS;
+        quickSave=state==null&&((floating()&&intent.getBooleanExtra("quick_save",false))||autoShare);
+        clipboardPending=floating()&&(state==null?intent.getBooleanExtra("read_clipboard",false):state.getBoolean("clipboardPending"));
+        clipboardDeadline=state==null?SystemClock.elapsedRealtime()+CLIP_WAIT_MS:state.getLong("clipboardDeadline");
         if(quickSave&&files.isEmpty()&&!shared.trim().isEmpty()&&CaptureAssistService.current!=null&&CaptureAssistService.current.queueLink(shared,intent.getStringExtra("selected_collection")==null?preferences().getString("share_collection",""):intent.getStringExtra("selected_collection"),requestId)){finish();return;}
         LinearLayout chrome=new LinearLayout(this){@Override protected void onMeasure(int w,int h){if(floating()){int available=getResources().getDisplayMetrics().heightPixels-dp(72);if(View.MeasureSpec.getMode(h)!=View.MeasureSpec.UNSPECIFIED)available=Math.min(available,View.MeasureSpec.getSize(h));h=View.MeasureSpec.makeMeasureSpec(Math.max(1,available),View.MeasureSpec.AT_MOST);}super.onMeasure(w,h);}};
         chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackground(!paired.isEmpty()?NativeUi.shape(this,NativeUi.BG,0):NativeAppearance.glitch?NativeAppearance.panel(this,0):NativeUi.shape(this,0xff161b28,0));chrome.setPadding(dp(24),dp(24),dp(24),dp(20));
@@ -132,9 +179,16 @@ public class ShareActivity extends Activity {
             getWindow().setGravity(Gravity.CENTER);setFinishOnTouchOutside(false);
         }
         TextView panelTitle=label("保存到 ZNote",floating()?14:26);panelTitle.setTypeface(null,android.graphics.Typeface.BOLD);panelTitle.setCompoundDrawablesWithIntrinsicBounds(CaptureVisuals.icon(this,"z",CaptureVisuals.ACCENT,20),null,null,null);panelTitle.setCompoundDrawablePadding(dp(8));
-        LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);titleRow.addView(panelTitle,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout titles=new LinearLayout(this);titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setGravity(Gravity.CENTER_VERTICAL);titles.setMinimumHeight(dp(floating()?44:58));
+        panelTitle.setPadding(0,0,0,0);titles.addView(panelTitle);
+        receipt=NativeUi.label(this,"",11);receipt.setTextColor(CaptureVisuals.MUTED);
+        receipt.setPadding(dp(28),0,0,0);receipt.setVisibility(View.GONE);
+        receipt.setSingleLine(true);receipt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        receipt.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);titles.addView(receipt);
+        LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);titleRow.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
         {Button close=button("",this::finish);CaptureVisuals.action(close,"close",false);close.setPadding(dp(14),0,dp(14),0);close.setContentDescription("收起采集面板");titleRow.addView(close,new LinearLayout.LayoutParams(dp(44),dp(44)));}chrome.addView(titleRow);chrome.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        if(floating())panelTitle.setOnTouchListener(new View.OnTouchListener(){float x,y;int ox,oy;public boolean onTouch(View v,android.view.MotionEvent e){WindowManager.LayoutParams p=getWindow().getAttributes();if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX();y=e.getRawY();ox=p.x;oy=p.y;return true;}if(e.getActionMasked()==MotionEvent.ACTION_MOVE){int maxX=Math.max(0,(getResources().getDisplayMetrics().widthPixels-getWindow().getDecorView().getWidth())/2-dp(12)),maxY=Math.max(0,(getResources().getDisplayMetrics().heightPixels-getWindow().getDecorView().getHeight())/2-dp(24));p.x=Math.max(-maxX,Math.min(maxX,ox+(int)(e.getRawX()-x)));p.y=Math.max(-maxY,Math.min(maxY,oy+(int)(e.getRawY()-y)));getWindow().setAttributes(p);return true;}return true;}});
+        if(floating())titles.setOnTouchListener(new View.OnTouchListener(){float x,y;int ox,oy;public boolean onTouch(View v,android.view.MotionEvent e){WindowManager.LayoutParams p=getWindow().getAttributes();if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX();y=e.getRawY();ox=p.x;oy=p.y;return true;}if(e.getActionMasked()==MotionEvent.ACTION_MOVE){int maxX=Math.max(0,(getResources().getDisplayMetrics().widthPixels-getWindow().getDecorView().getWidth())/2-dp(12)),maxY=Math.max(0,(getResources().getDisplayMetrics().heightPixels-getWindow().getDecorView().getHeight())/2-dp(24));p.x=Math.max(-maxX,Math.min(maxX,ox+(int)(e.getRawX()-x)));p.y=Math.max(-maxY,Math.min(maxY,oy+(int)(e.getRawY()-y)));getWindow().setAttributes(p);return true;}return true;}});
         LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams headingSpace=new LinearLayout.LayoutParams(-1,-2);headingSpace.setMargins(0,dp(8),0,dp(4));
         heading.addView(label(files.isEmpty()?"作品链接":"已接收 "+files.size()+" 个媒体文件",12),new LinearLayout.LayoutParams(0,-2,1));
         Button help=button("",()->new AlertDialog.Builder(this,dialogTheme).setTitle("手机采集").setMessage("在任意 App 可用系统分享菜单，把链接、图片或视频直接发给 ZNote；悬浮入口也会尝试读取当前作品的分享链接。服务器负责下载正文、图片或视频。B 站图文动态（b23.tv 或 /opus/ 链接）会保存标题、正文、话题和配图。\n\n局域网保存需要手机能连接服务器。外出时可将链接发给微信 ClawBot，并在微信收件设置开启链接采集。平台要求登录或验证时，任务会保留失败原因。") .setPositiveButton("知道了",null).show());CaptureVisuals.action(help,"help",false);help.setPadding(dp(14),0,dp(14),0);help.setContentDescription("手机采集说明");heading.addView(help,new LinearLayout.LayoutParams(dp(44),dp(44)));root.addView(heading,headingSpace);linkHeading=heading;
@@ -143,14 +197,23 @@ public class ShareActivity extends Activity {
             TextView icon=label("↗",20);icon.setGravity(Gravity.CENTER);icon.setTextColor(paired.isEmpty()?0xffaebcff:NativeUi.ACCENT);icon.setBackground(NativeUi.shape(this,CaptureVisuals.SURFACE,13));LinearLayout.LayoutParams iconParams=new LinearLayout.LayoutParams(dp(40),dp(40));iconParams.setMargins(0,0,dp(12),0);empty.addView(icon,iconParams);
             LinearLayout copy=new LinearLayout(this);copy.setOrientation(LinearLayout.VERTICAL);TextView title=label("链接还没带进来",14);title.setTypeface(null,android.graphics.Typeface.BOLD);TextView hint=label("也可从任意 App 的分享菜单直接发送",12);hint.setTextColor(CaptureVisuals.MUTED);copy.addView(title);copy.addView(hint);empty.addView(copy,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams emptyParams=new LinearLayout.LayoutParams(-1,-2);emptyParams.setMargins(0,dp(6),0,dp(8));root.addView(empty,emptyParams);emptyState=empty;
         }
-        text=new EditText(this);text.setTextSize(14);text.setTextColor(CaptureVisuals.INK);text.setHintTextColor(CaptureVisuals.MUTED);text.setHint(files.isEmpty()?"作品链接或分享文案":"备注（可选）");text.setMinLines(floating()?2:3);text.setMaxLines(floating()?4:7);text.setGravity(Gravity.TOP|Gravity.START);text.setPadding(dp(12),dp(12),dp(12),dp(12));text.setBackgroundTintList(null);text.setBackground(NativeUi.shape(this,CaptureVisuals.FIELD,10));text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});text.setContentDescription("作品链接或分享文案");text.setTextIsSelectable(true);text.setLongClickable(true);text.setText(shared);root.addView(text);
+        text=new EditText(this);text.setTextSize(14);text.setTextColor(CaptureVisuals.INK);text.setHintTextColor(CaptureVisuals.MUTED);text.setHint(files.isEmpty()?"作品链接或分享文案":"分享文案（可选）");text.setMinLines(floating()?2:3);text.setMaxLines(floating()?4:7);text.setGravity(Gravity.TOP|Gravity.START);text.setPadding(dp(12),dp(12),dp(12),dp(12));text.setBackgroundTintList(null);text.setBackground(NativeUi.shape(this,CaptureVisuals.FIELD,10));text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16000)});text.setContentDescription(files.isEmpty()?"作品链接或分享文案":"分享文案（可选）");text.setTextIsSelectable(true);text.setLongClickable(true);text.setText(shared);root.addView(text);
         if(emptyState!=null)text.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){emptyState.setVisibility(s.toString().trim().isEmpty()?View.VISIBLE:View.GONE);}public void afterTextChanged(android.text.Editable e){}});
         collection=new Spinner(this,Spinner.MODE_DROPDOWN);collection.setAdapter(choices(Collections.singletonList("未分类")));collection.setEnabled(true);picker(root,"目标知识库",collection);
         if(files.isEmpty()){
             imageMode=new Spinner(this,Spinner.MODE_DROPDOWN);
-            ArrayAdapter<String> modes=choices(Arrays.asList("图片组 · 正文存备注","图文笔记 · 配图成组"));modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);imageMode.setAdapter(modes);imageMode.setSelection(preferences().getBoolean("capture_as_note",false)?1:0);modeSection=picker(root,"图集保存方式",imageMode);
+            ArrayAdapter<String> modes=choices(Arrays.asList("图片组 · 正文存备注","图文笔记 · 配图成组"));modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);imageMode.setAdapter(modes);imageMode.setSelection(state==null?(preferences().getBoolean("capture_as_note",false)?1:0):state.getInt("imageMode",0));modeSection=picker(root,"图集保存方式",imageMode);
         }
-        save=button("保存到知识库",this::submit);CaptureVisuals.action(save,"capture",true);save.setEnabled(false);LinearLayout.LayoutParams saveSpace=new LinearLayout.LayoutParams(-1,dp(48));saveSpace.setMargins(0,dp(16),0,dp(4));chrome.addView(save,saveSpace);
+        optionsForm=new CaptureOptionsForm(this,state,()->{quickSave=false;autoShare=false;});
+        root.addView(optionsForm);
+        scroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(b-t!=ob-ot)optionsForm.revealRemark();
+        });
+        if(!jobId.isEmpty()||uploaded>0){
+            optionsForm.setEditable(false);text.setEnabled(false);
+            if(imageMode!=null)imageMode.setEnabled(false);
+        }
+        save=button("保存到知识库",this::submit);CaptureVisuals.action(save,"capture",true);save.setEnabled(false);LinearLayout.LayoutParams saveSpace=new LinearLayout.LayoutParams(-1,dp(48));saveSpace.setMargins(0,dp(6),0,dp(4));chrome.addView(save,saveSpace);
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);
         Button clipboard=button("读取剪贴板",()->{if(completed)nextCapture();getIntent().removeExtra("copied_after");getIntent().removeExtra("source_package");quickSave=false;clipboardDeadline=SystemClock.elapsedRealtime()+2000;clipboardPending=true;clipboardFeedback=false;status.setText("正在读取剪贴板…");scheduleClipboardRead(0);});CaptureVisuals.action(clipboard,"paste",false);clipboard.setTextSize(11);clipboard.setPadding(dp(6),0,dp(4),0);actions.addView(clipboard,new LinearLayout.LayoutParams(0,dp(48),1));
         View divider=new View(this);divider.setBackgroundColor(paired.isEmpty()?0xff3b465a:CaptureVisuals.BORDER);actions.addView(divider,new LinearLayout.LayoutParams(dp(1),dp(20)));
@@ -197,7 +260,7 @@ public class ShareActivity extends Activity {
         scheduleClipboardRead(Math.min(500,remaining));
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(intent.getBooleanExtra("restore_copy_prompt",false))return;intent.putExtra("fresh_capture",true);setIntent(intent);handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin="";requestId=UUID.randomUUID().toString();uploaded=0;busy=false;completed=false;recreate();}
-    private void nextCapture(){if(!files.isEmpty()){onNewIntent(new Intent(this,getClass()));return;}handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin=pairedCapture();requestId=UUID.randomUUID().toString();uploaded=0;files.clear();busy=false;completed=false;collection.setEnabled(true);text.setEnabled(true);text.setText("");if(imageMode!=null)imageMode.setEnabled(true);save.setText("保存到知识库");save.setEnabled(ready);save.setOnClickListener(v->submit());status.setText("可粘贴下一条分享链接");}
+    private void nextCapture(){if(!files.isEmpty()){onNewIntent(new Intent(this,getClass()));return;}handler.removeCallbacksAndMessages(null);jobId="";submissionOrigin=pairedCapture();requestId=UUID.randomUUID().toString();uploaded=0;files.clear();busy=false;completed=false;collection.setEnabled(true);text.setEnabled(true);text.setText("");optionsForm.reset();if(imageMode!=null)imageMode.setEnabled(true);save.setText("保存到知识库");save.setEnabled(ready);save.setOnClickListener(v->submit());status.setText("可粘贴下一条分享链接");}
     private String sharedText(Intent intent){
         LinkedHashSet<String> parts=new LinkedHashSet<>();for(String key:new String[]{Intent.EXTRA_TEXT,Intent.EXTRA_SUBJECT,Intent.EXTRA_TITLE}){CharSequence value=intent.getCharSequenceExtra(key);if(value!=null&&!value.toString().trim().isEmpty())parts.add(value.toString().trim());}
         ClipData clip=intent.getClipData();if(clip!=null)for(int i=0;i<clip.getItemCount();i++){CharSequence value=clip.getItemAt(i).getText();if(value!=null&&!value.toString().trim().isEmpty())parts.add(value.toString().trim());Uri uri=clip.getItemAt(i).getUri();if(uri!=null)addFile(uri);}
@@ -208,7 +271,19 @@ public class ShareActivity extends Activity {
     private void addFile(Uri uri){if(uri!=null&&"content".equals(uri.getScheme())&&!files.contains(uri))files.add(uri);}
     @Override protected void onResume(){super.onResume();visible=true;captureVisible=true;((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).addPrimaryClipChangedListener(clipboardListener);if(!completed&&(!busy||!jobId.isEmpty()))loadCollections();}
     @Override protected void onPause(){visible=false;captureVisible=false;((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).removePrimaryClipChangedListener(clipboardListener);handler.removeCallbacksAndMessages(null);if(isFinishing()){if(CaptureAssistService.current!=null)CaptureAssistService.current.stopCopyFocusRecovery(this);}else copyFocusLost();super.onPause();}
-    @Override protected void onSaveInstanceState(Bundle state){super.onSaveInstanceState(state);state.putString("requestId",requestId);state.putString("jobId",jobId);state.putString("submissionOrigin",submissionOrigin);state.putInt("uploaded",uploaded);}
+    @Override protected void onSaveInstanceState(Bundle state){
+        super.onSaveInstanceState(state);
+        state.putString("requestId",requestId);state.putString("jobId",jobId);
+        state.putString("submissionOrigin",submissionOrigin);state.putInt("uploaded",uploaded);
+        if(optionsForm!=null){
+            state.putString("draftText",text.getText().toString());
+            state.putString("selectedCollection",selectedCollection());
+            if(imageMode!=null)state.putInt("imageMode",imageMode.getSelectedItemPosition());
+            state.putBoolean("clipboardPending",clipboardPending);
+            state.putLong("clipboardDeadline",clipboardDeadline);
+            optionsForm.save(state);
+        }
+    }
     private void ui(Runnable run){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())run.run();});}
     private String selectedCollection(){int at=collection.getSelectedItemPosition();return at>=0&&at<collectionIds.size()?collectionIds.get(at):getIntent().hasExtra("selected_collection")?getIntent().getStringExtra("selected_collection"):preferences().getString("share_collection","");}
     private void displayCollections(CaptureCatalogue.Snapshot snapshot){
@@ -220,7 +295,7 @@ public class ShareActivity extends Activity {
             collectionIds.clear();collectionIds.addAll(ids);collectionNames.clear();collectionNames.addAll(names);
             ArrayAdapter<String> adapter=choices(names);adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);collection.setAdapter(adapter);collection.setSelection(ids.indexOf(selected));
         }
-        collection.setEnabled(!busy);ready=true;save.setEnabled(!busy);
+        collection.setEnabled(!busy&&uploaded==0&&jobId.isEmpty()&&!completed);ready=true;save.setEnabled(!busy);
     }
     private void loadCollections(){
         CaptureCatalogue.Snapshot cached=CaptureCatalogue.read(this);displayCollections(cached);
@@ -255,19 +330,22 @@ public class ShareActivity extends Activity {
         if(files.size()>20){status.setText("一次最多分享 20 个媒体文件，请分批分享");return;}
         String value=text.getText().toString().trim();if(files.isEmpty()&&value.isEmpty()){status.setText("请粘贴一个作品链接");return;}
         int selected=collection.getSelectedItemPosition();if(selected<0||selected>=collectionIds.size())return;
+        final CaptureOptions options=optionsForm.read();
+        if(options==null)return;
         final String operationRequest=requestId;String target=collectionIds.get(selected);if(target.equals(unavailableCollection)){status.setText("所选知识库已不存在，请重新选择；链接已保留");return;}preferences().edit().putString("share_collection",target).apply();
-        boolean asNote=imageMode!=null&&imageMode.getSelectedItemPosition()==1;preferences().edit().putBoolean("capture_as_note",asNote).apply();if(imageMode!=null)imageMode.setEnabled(false);
+        boolean asNote=imageMode!=null&&imageMode.getSelectedItemPosition()==1;if(imageMode!=null)preferences().edit().putBoolean("capture_as_note",asNote).apply();if(imageMode!=null)imageMode.setEnabled(false);
         if(floating()&&files.isEmpty()){
-            try{CaptureOutbox.enqueue(this,value,target,asNote,operationRequest);busy=true;if(CaptureAssistService.current!=null)CaptureAssistService.current.pendingSubmitQueued();Toast.makeText(this,"已转到后台提交，可继续浏览",Toast.LENGTH_SHORT).show();finish();}
+            try{CaptureOutbox.enqueue(this,value,target,asNote,operationRequest,options);busy=true;if(CaptureAssistService.current!=null)CaptureAssistService.current.pendingSubmitQueued();queued("已转到后台提交，可继续浏览");}
             catch(Exception e){if(imageMode!=null)imageMode.setEnabled(true);status.setText(e.getMessage());}return;
         }
-        busy=true;save.setEnabled(false);collection.setEnabled(false);text.setEnabled(false);status.setText("正在提交…");
+        busy=true;save.setEnabled(false);collection.setEnabled(false);text.setEnabled(false);optionsForm.setEditable(false);status.setText("正在提交…");
         worker.execute(()->{try{
             // Select again immediately before the first write. Never fall back
             // after a write may have arrived: the two queues have different IDs.
             connectSession(target);if(submissionOrigin.isEmpty())submissionOrigin=origin;
             if(files.isEmpty()){
                 JSONObject input=new JSONObject().put("text",value).put("image_mode",asNote?"note":"group").put("collection_id",target.isEmpty()?JSONObject.NULL:target).put("request_id","android:"+operationRequest);
+                options.applyTo(input);
                 String workUrl=CaptureAssistService.link(value);
                 if(!PixivSession.work(workUrl).isEmpty()){
                     ui(()->status.setText("正在使用手机 Pixiv 登录读取作品…"));
@@ -277,12 +355,12 @@ public class ShareActivity extends Activity {
                     if(!resolved.getString("error","").isEmpty())throw new IOException(resolved.getString("error"));
                     input.put("browser_pixiv",new JSONObject(resolved.getString("post","{}")));
                 }
-                JSONObject result=request("POST","/api/captures",input.toString());String acceptedId=result.getString("id"),acceptedOrigin=submissionOrigin;ui(()->{if(!operationRequest.equals(requestId))return;jobId=acceptedId;if(floating()||autoShare){if(CaptureAssistService.current!=null)CaptureAssistService.current.backgroundQueued(acceptedId,acceptedOrigin);Toast.makeText(this,"已加入后台保存，可继续浏览",Toast.LENGTH_SHORT).show();finish();}else poll();});
+                JSONObject result=request("POST",options.endpoint("/api/captures"),input.toString());String acceptedId=result.getString("id"),acceptedOrigin=submissionOrigin;ui(()->{if(!operationRequest.equals(requestId))return;jobId=acceptedId;if(floating()||autoShare){if(CaptureAssistService.current!=null)CaptureAssistService.current.backgroundQueued(acceptedId,acceptedOrigin);queued("已加入后台保存，可继续浏览");}else poll();});
             }else{
-                for(int i=uploaded;i<files.size();i++){final int index=i;ui(()->status.setText("正在上传 "+(index+1)+" / "+files.size()));upload(files.get(i),target,value,i);uploaded=i+1;}
+                for(int i=uploaded;i<files.size();i++){final int index=i;ui(()->status.setText("正在上传 "+(index+1)+" / "+files.size()));upload(files.get(i),target,value,i,options);uploaded=i+1;}
                 ui(()->{String message="已保存 "+files.size()+" 个媒体文件";if(autoShare){if(CaptureAssistService.current!=null)CaptureAssistService.current.directResult(true,message);Toast.makeText(this,message,Toast.LENGTH_SHORT).show();finish();}else saved(message+"，可返回原 App");});
             }
-        }catch(Exception e){ui(()->{if(!operationRequest.equals(requestId))return;if(e instanceof CaptureLoginRequired)login.setVisibility(View.VISIBLE);if(e instanceof PixivLoginRequired){quickSave=false;autoShare=false;pixivLogin.setVisibility(View.VISIBLE);}String message=(uploaded>0?"已保存 "+uploaded+" 个；":"")+e.getMessage();if(autoShare){if(CaptureAssistService.current!=null)CaptureAssistService.current.directResult(false,message);Toast.makeText(this,"采集失败，已发送通知",Toast.LENGTH_LONG).show();finish();return;}busy=false;save.setText("重试保存");save.setEnabled(true);collection.setEnabled(uploaded==0);text.setEnabled(uploaded==0);if(imageMode!=null)imageMode.setEnabled(uploaded==0);status.setText(message);});}});
+        }catch(Exception e){ui(()->{if(!operationRequest.equals(requestId))return;if(e instanceof CaptureLoginRequired)login.setVisibility(View.VISIBLE);if(e instanceof PixivLoginRequired){quickSave=false;autoShare=false;pixivLogin.setVisibility(View.VISIBLE);}String message=(uploaded>0?"已保存 "+uploaded+" 个；":"")+e.getMessage();if(autoShare){if(CaptureAssistService.current!=null)CaptureAssistService.current.directResult(false,message);Toast.makeText(this,"采集失败，已发送通知",Toast.LENGTH_LONG).show();finish();return;}busy=false;save.setText("重试保存");save.setEnabled(true);collection.setEnabled(uploaded==0);text.setEnabled(uploaded==0);optionsForm.setEditable(uploaded==0);if(imageMode!=null)imageMode.setEnabled(uploaded==0);status.setText(message);});}});
     }
     private void poll(){
         if(!visible||jobId.isEmpty()||isDestroyed())return;
@@ -299,7 +377,9 @@ public class ShareActivity extends Activity {
     }
     private static class CaptureLoginRequired extends IOException { CaptureLoginRequired(){super("手机采集授权已失效，请打开知识库重新登录；分享内容已保留");} }
     private JSONObject response(HttpURLConnection c)throws Exception{
-        int code=c.getResponseCode();InputStream stream=code>=400?c.getErrorStream():c.getInputStream();ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        int code=c.getResponseCode();
+        CaptureOptions.checkSupport(c.getURL().getPath(),code);
+        InputStream stream=code>=400?c.getErrorStream():c.getInputStream();ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         if(stream!=null)try(InputStream in=stream){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1){if(bytes.size()+n>2*1024*1024)throw new IOException("服务器返回内容过大");bytes.write(b,0,n);}}
         String raw=bytes.toString("UTF-8");JSONObject result;
         try{result=raw.trim().startsWith("[")?new JSONObject().put("collections",new JSONArray(raw)):new JSONObject(raw);}catch(Exception e){throw new IOException("服务器响应异常，请检查连接或更新 ZNote");}
@@ -311,15 +391,17 @@ public class ShareActivity extends Activity {
     }
     private String fileName(Uri uri)throws Exception {try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst()&&cursor.getString(0)!=null)return cursor.getString(0);}return "手机分享";}
     private long fileSize(Uri uri){try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.SIZE},null,null,null)){if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))return cursor.getLong(0);}catch(Exception ignored){}return -1;}
-    private void upload(Uri uri,String target,String note,int index)throws Exception{
+    private void upload(Uri uri,String target,String note,int index,CaptureOptions options)throws Exception{
         String mime=getContentResolver().getType(uri);if(mime==null||!(mime.startsWith("image/")||mime.startsWith("video/")))throw new IOException("分享内容不是可接收的图片或视频");
         boolean video=mime.startsWith("video/");long limit=(video?500L:100L)*1024*1024,known=fileSize(uri);if(known>limit)throw new IOException(video?"视频超过 500 MB":"图片超过 100 MB");String name="分享媒体 "+(index+1);
         try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(cursor!=null&&cursor.moveToFirst())name=cursor.getString(0);}
         if(name==null||name.isEmpty())name="分享媒体";name=name.replaceAll("[\\r\\n\"\\\\]","_");if(name.length()>180)name=name.substring(0,180);
-        String boundary="znote"+UUID.randomUUID().toString();HttpURLConnection c=connection("POST",video?"/api/videos":"/api/assets");
+        String boundary="znote"+UUID.randomUUID().toString();HttpURLConnection c=connection("POST",options.endpoint(video?"/api/videos":"/api/assets"));
         try{c.setReadTimeout(120000);c.setDoOutput(true);c.setChunkedStreamingMode(65536);c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);
             try(OutputStream out=c.getOutputStream()){
                 field(out,boundary,"title",name);field(out,boundary,"collection_id",target);field(out,boundary,"content",note);field(out,boundary,"tags","[]");
+                if(options.favorite)field(out,boundary,"favorite","true");
+                if(!options.remark.isEmpty())field(out,boundary,"remark",options.remark);
                 java.util.regex.Matcher link=java.util.regex.Pattern.compile("https?://[^\\s<>\"]+").matcher(note);if(link.find()){String source=link.group().replaceAll("[，。；！、）】》,;!]+$", "");try{URI u=new URI(source);if(u.getHost()!=null&&u.getUserInfo()==null)field(out,boundary,"source_url",source);}catch(Exception ignored){}}
                 long imageCount=files.stream().filter(v->{String type=getContentResolver().getType(v);return type!=null&&type.startsWith("image/");}).count();
                 if(!video&&imageCount>1){field(out,boundary,"group_key","upload:"+requestId);String cover=fileName(files.stream().filter(v->{String type=getContentResolver().getType(v);return type!=null&&type.startsWith("image/");}).findFirst().get());field(out,boundary,"group_title",cover.substring(0,Math.min(180,cover.length())));field(out,boundary,"group_index",String.valueOf(index));}

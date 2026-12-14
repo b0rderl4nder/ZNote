@@ -3,6 +3,7 @@ import {connectHtml,connectScript,connectCss} from './connect.js';
 import {sharedUrls} from '../../../shared/share-input.js';
 import {normalizePixivPost} from '../../../shared/pixiv-capture.js';
 import {normalizeRemoteImage} from '../../../shared/remote-image.js';
+import {captureOptions} from '../../../shared/capture-options.js';
 const json=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),v=>v.toString(16).padStart(2,'0')).join('');
@@ -28,7 +29,13 @@ function captureInput(raw){
  const requestId=raw.request_id||crypto.randomUUID();if(!/^[a-zA-Z0-9:_-]{1,160}$/.test(requestId))fail(400,'分享编号无效');
  let remote_image;if(raw.remote_image!==undefined){try{remote_image=normalizeRemoteImage(raw.remote_image);}catch(e){fail(400,e.message);}if(remote_image.urls[0]!==url.href||raw.browser_pixiv!==undefined)fail(400,'图片地址与请求不一致');}
  if(raw.image_size_mode!==undefined&&!['original','compress'].includes(raw.image_size_mode))fail(400,'图片保存方式无效');
- return {source:url.href,requestId,input:{text:raw.text.trim(),collection_id:raw.collection_id||null,image_mode:raw.image_mode||'group',tags,...(remote_image?{remote_image}:{}),...(raw.image_size_mode?{image_size_mode:raw.image_size_mode}:{}),...(raw.browser_pixiv!==undefined?{browser_pixiv:normalizePixivPost(raw.browser_pixiv,url.href)}:{})}};
+ return {source:url.href,requestId,input:{
+  text:raw.text.trim(),collection_id:raw.collection_id||null,image_mode:raw.image_mode||'group',tags,
+  ...captureOptions(raw),
+  ...(remote_image?{remote_image}:{}),
+  ...(raw.image_size_mode?{image_size_mode:raw.image_size_mode}:{}),
+  ...(raw.browser_pixiv!==undefined?{browser_pixiv:normalizePixivPost(raw.browser_pixiv,url.href)}:{})
+ }};
 }
 async function token(db,name,kind,now){const raw='zn_'+secret(),id=crypto.randomUUID(),expires=now+(kind==='session'?30:180)*86400000;await db.prepare('INSERT INTO relay_tokens(id,hash,kind,name,expires) VALUES(?,?,?,?,?)').bind(id,await hash(raw),kind,name,expires).run();return {id,token:raw,scope:'write',name,expires_at:new Date(expires).toISOString()};}
 async function auth(request,db,now){
@@ -85,7 +92,21 @@ async function route(request,env){
    statements.push(db.prepare("INSERT INTO relay_meta(key,value) VALUES('sweep',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value").bind(String(Math.floor(now/3600000))));
    const writes=await db.batch(statements);
    if(writes[sweepIndex].meta.changes)await db.batch([db.prepare("DELETE FROM relay_jobs WHERE status='completed' AND updated<?").bind(now-7*86400000),db.prepare('DELETE FROM relay_tokens WHERE expires<?').bind(now),db.prepare('DELETE FROM relay_attempts WHERE expires<?').bind(now)]);
-   let job=null;if(input.can_claim===true){job=await db.prepare("UPDATE relay_jobs SET lease=?,lease_until=? WHERE id=(SELECT id FROM relay_jobs WHERE status IN ('queued','running') AND lease_until<? ORDER BY created LIMIT 1) RETURNING *").bind(secret(),now+120000,now).first();}
+   // Older collectors only copy a fixed list of fields. Let them keep working
+   // on plain links without allowing them to silently drop an annotation.
+   let job=null;
+   if(input.can_claim===true){
+    const annotated=input.annotated_captures===true;
+    const hasOptions="(json_type(input,'$.favorite') IS NOT NULL OR json_type(input,'$.remark') IS NOT NULL)";
+    const eligible="status IN ('queued','running') AND lease_until<?";
+    if(!annotated){
+     const message='请更新开发机采集连接器以保存收藏和备注，任务已保留';
+     await db.prepare(`UPDATE relay_jobs SET message=?,updated=? WHERE ${eligible} AND ${hasOptions} AND message<>?`).bind(message,now,now,message).run();
+    }
+    job=await db.prepare(`UPDATE relay_jobs SET lease=?,lease_until=? WHERE id=(
+     SELECT id FROM relay_jobs WHERE ${eligible} ${annotated?'':'AND NOT '+hasOptions} ORDER BY created LIMIT 1
+    ) RETURNING *`).bind(secret(),now+120000,now).first();
+   }
    const result={job:job?{...publicJob(job),input:JSON.parse(job.input),lease:job.lease,local_id:job.local_id}:null};
    if(input.include_history===true)result.history=await inboxHistory(db,now,input.history_limit===200?200:50);
    return json(result);
@@ -117,7 +138,7 @@ async function route(request,env){
   const {results}=await db.prepare("SELECT * FROM relay_jobs WHERE owner=? ORDER BY CASE WHEN status IN ('queued','running') THEN 0 ELSE 1 END,updated DESC,id DESC LIMIT 51 OFFSET ?").bind(owner,offset).all();
   return json({jobs:results.slice(0,50).map(publicJob),...(results.length>50?{next:offset+50}:{})});
  }
- if(request.method==='POST'&&path==='/api/captures'){
+ if(request.method==='POST'&&(path==='/api/captures'||path==='/api/captures/annotated')){
   const {input,requestId,source}=captureInput(await body(request));
   const found=await db.prepare('SELECT * FROM relay_jobs WHERE owner=? AND request_id=?').bind(owner,requestId).first();
   if(found){if(found.input!==JSON.stringify(input))fail(409,'这次分享编号已用于其他内容');return json(publicJob(found),202);}

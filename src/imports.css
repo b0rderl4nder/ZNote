@@ -10,6 +10,9 @@
 .import-dialog { width: min(640px, calc(100vw - 24px)); }
 .capture-panel { padding-top: 12px; margin-bottom: 24px; }
 .capture-panel textarea { width: 100%; min-width: 0; resize: vertical; }
+.capture-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.capture-options button { min-height: 40px; font-size: 13px; gap: 7px; }
+.capture-options button[aria-pressed="true"] { color: var(--green); border-color: currentColor; }
 .capture-panel .import-jobs { max-height: 38vh; overflow: auto; overscroll-behavior: contain; }
 .capture-panel .import-job strong { display: block; overflow-wrap: anywhere; }
 .capture-panel .import-job button { margin-top: 8px; margin-right: 8px; }
