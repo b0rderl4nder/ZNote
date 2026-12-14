@@ -20,13 +20,15 @@ import {jlijiSet} from './capture-gallery.js';
 import {pixivCapturePlan} from '../shared/pixiv-capture.js';
 import {normalizeRemoteImage} from '../shared/remote-image.js';
 import {captureSourceKey} from '../shared/source-identity.js';
+import {captureOptions} from '../shared/capture-options.js';
+import {captureFields,sameAnnotations} from './capture-annotations.js';
 import {captureStore} from './capture-store.js';
 const fail = (status, message) => Object.assign(Error(message), { status });
 const stableId = value => { const h=createHash('sha256').update(value).digest('hex'); return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`; };
 export const captureInput = z.object({ text: z.string().trim().min(1).max(16000), image_mode:z.enum(["group","note"]).optional(), image_size_mode:z.enum(['original','compress']).optional(), collection_id: z.string().nullable().default(null), tags: z.array(z.string().trim().min(1).max(MAX_TAG_LENGTH)).max(20).default([]), request_id: z.string().regex(/^[a-zA-Z0-9:_-]{1,160}$/).optional() });
 function sameCaptureWork(job, sourceKey, input) {
   return sourceKey&&captureSourceKey(job.source_url)===sourceKey&&job.input.collection_id===input.collection_id
-    &&(job.input.image_mode||'auto')===(input.image_mode||'auto')&&!job.input.remote_image&&!input.remote_image;
+    &&sameAnnotations(job.input,input)&&(job.input.image_mode||'auto')===(input.image_mode||'auto')&&!job.input.remote_image&&!input.remote_image;
 }
 export function createCaptureManager({ db, dataDir, validateCollection, work, saveImage, saveNote, saveVideo, saveBgm, exists, findVideo = () => null, page = fetchCapturePage, image = fetchRemoteImage, imagePage = fetchEhImageCandidates, video = downloadVideo, captureVideo = downloadCaptureVideo, captureBgm = downloadCaptureBgm }) {
   const store=captureStore(db);
@@ -143,7 +145,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
       const remote=job.input.remote_image;let last;
       for(const url of remote.urls){
         let buffer;try{buffer=await image(url,signal);}catch(error){if(signal.aborted)throw error;last=error;continue;}
-        let item;try{item=await saveImage(buffer,{id,title:remote.title,content:'来源链接：'+remote.source_url+'\n\n原图链接：'+url,source_url:remote.source_url,collection_id:job.input.collection_id,tags:job.input.tags,image_size_mode:job.input.image_size_mode});}catch(error){if(error.status!==415)throw error;last=error;continue;}
+        let item;try{item=await saveImage(buffer,{id,title:remote.title,...captureFields(job.input,'来源链接：'+remote.source_url+'\n\n原图链接：'+url),source_url:remote.source_url,collection_id:job.input.collection_id,tags:job.input.tags,image_size_mode:job.input.image_size_mode});}catch(error){if(error.status!==415)throw error;last=error;continue;}
         patch(job.id,{status:'completed',message:'图片已入库',item_id:item.id,title:item.title,media_progress:{expected:1,saved:1,images:1,video_segments:0,missing:[]}});return;
       }
       throw fail(422,'原图下载失败：'+(last?.message||'地址不可访问')+'；需要浏览器登录的图片无法仅凭地址远程读取');
@@ -173,7 +175,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
         patch(job.id,{plan,title:plan.title||job.title});
       }
       else if(resource.type.startsWith('image/')){
-        const item=await saveImage(resource.buffer,{id,title:job.input.text===job.source_url?'分享图片':job.input.text.slice(0,200),source_url:resource.url,collection_id:job.input.collection_id,tags:job.input.tags,image_size_mode:job.input.image_size_mode});
+        const item=await saveImage(resource.buffer,{id,...captureFields(job.input),title:job.input.text===job.source_url?'分享图片':job.input.text.slice(0,200),source_url:resource.url,collection_id:job.input.collection_id,tags:job.input.tags,image_size_mode:job.input.image_size_mode});
         patch(job.id,{status:'completed',message:'图片已入库',item_id:item.id,title:item.title,media_progress:{expected:1,saved:1,images:1,video_segments:0,missing:[]}});return;
       }
       else {
@@ -193,7 +195,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
         const options={url:plan.url,plan,dir,signal,progress:message=>patch(job.id,{message})};
         const file=await (plan.video_urls?.length?captureVideo(options):video(options));signal.throwIfAborted();
         const details=videoDetails({...file,title:file.title||plan.title,author:plan.author||file.author},job.input.tags);
-        const item=await saveVideo(file,{...details,content:[details.content,plan.content||'',file.description||''].filter(Boolean).join('\n\n'),source_url:plan.url,collection_id:job.input.collection_id});
+        const item=await saveVideo(file,{...details,...captureFields(job.input,[details.content,plan.content||'',file.description||''].filter(Boolean).join('\n\n')),source_url:plan.url,collection_id:job.input.collection_id});
         const result=await music(job,plan,[item.id],signal);
         patch(job.id,{status:'completed',message:'视频已入库'+result,item_id:item.id,title:item.title,media_progress:{...media_progress,saved:1}});
       }catch(error){
@@ -264,7 +266,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
           catch(e){if(e.code==='EH_RATE_LIMIT')throw e;lastError=e;continue;}
           signal.throwIfAborted();
           try {
-            item=await saveImage(buffer,{id:imageId,title:(plan.title||'网页配图').slice(0,180)+` · ${sourceIndex+1}`,source_url:plan.url,collection_id:job.input.collection_id,tags,content:album?plan.content||'':'',image_size_mode:job.input.image_size_mode,group_key:groupKey,group_index:sourceIndex,group_title:(plan.title||'网页采集').slice(0,200)});
+            item=await saveImage(buffer,{id:imageId,title:(plan.title||'网页配图').slice(0,180)+` · ${sourceIndex+1}`,source_url:plan.url,collection_id:job.input.collection_id,tags,...(album?captureFields(job.input,plan.content||''):{content:''}),image_size_mode:job.input.image_size_mode,group_key:groupKey,group_index:sourceIndex,group_title:(plan.title||'网页采集').slice(0,200)});
             if(attempt>0){usedFallback=true;alternateImages.add(sourceIndex);}
             break;
           } catch(e) {
@@ -305,7 +307,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
             const file=await captureVideo({plan:{url:plan.url,title:`${plan.title||'实况图'} · ${plan.video_gallery?'视频':'动态'} ${liveIndex+1}`,author:plan.author,description:plan.content||'',video_urls:live.urls},dir,signal,progress:message=>patch(job.id,{message})});
             signal.throwIfAborted();
             const details=videoDetails({...file,title:file.title,author:plan.author},tags);
-            saved=await saveVideo(file,{...details,content:[details.content,plan.video_gallery?plan.content||'':'','原作品第 '+(Number(live.index)+1)+' 项'+(plan.video_gallery?'视频':'实况内容')].filter(Boolean).join('\n\n'),source_url:plan.url,collection_id:job.input.collection_id,group_key:groupKey||undefined,group_index:live.index,group_title:(plan.title||'实况图').slice(0,200)},groupKey?memberId:undefined);
+            saved=await saveVideo(file,{...details,...captureFields(album||liveOnly?job.input:{},[details.content,album||liveOnly||plan.video_gallery?plan.content||'':'','原作品第 '+(Number(live.index)+1)+' 项'+(plan.video_gallery?'视频':'实况内容')].filter(Boolean).join('\n\n')),source_url:plan.url,collection_id:job.input.collection_id,group_key:groupKey||undefined,group_index:live.index,group_title:(plan.title||'实况图').slice(0,200)},groupKey?memberId:undefined);
           } finally {await rm(dir,{recursive:true,force:true});}
         }
         if(!firstLiveItem)firstLiveItem=saved;
@@ -327,7 +329,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
     for(const [index,url] of urls.entries()){const sourceIndex=galleryIndex.get(url)??index;if(!existing(stableId(job.id+':image:'+sourceIndex),job.input.collection_id))throw fail(409,'配图已移除，请检查后重试');}
     if(album||liveOnly){const musicResult=await music(job,plan,savedIds,signal);const firstImage=urls.length?existing(stableId(job.id+':image:'+(galleryIndex.get(urls[0])??0)),job.input.collection_id):null;const first=firstImage||firstLiveItem;patch(job.id,{status:'completed',message:(liveVideos.length?`${liveVideos.length} ${plan.video_gallery?'个视频':'段实况视频'}已入库${galleryEntries.length?`，另有 ${galleryEntries.length} 张静态图片`:''}`:usedFallback?'图片组已入库，使用了备用图片版本':`${urls.length===1?'图片':'图片组'}已入库，正文已保存在备注`)+musicResult,item_id:first?.id,title:plan.title});return;}
     content=replaceMarkdownImages(content,markdownImages(content),mapping);
-    const item=await saveNote({id,title:(plan.title||'网页采集').slice(0,200),content,source_url:plan.url,collection_id:job.input.collection_id,tags});
+    const item=await saveNote({id,title:(plan.title||'网页采集').slice(0,200),...captureFields(job.input,content),source_url:plan.url,collection_id:job.input.collection_id,tags});
     const musicResult=await music(job,plan,[item.id,...savedIds],signal);
     patch(job.id,{status:'completed',message:(urls.length?(usedFallback?'图文已入库；部分首选图片不可用，已使用备用版本，可能含平台水印':`图文已入库，${urls.length} 张配图已保存到本地`):'文字笔记已入库（无配图）')+musicResult,item_id:item.id,title:item.title});
   }
@@ -390,7 +392,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
       return job?{...exposed(job),repeat_required:true}:null;
     },
     add(raw){
-      const input=captureInput.parse(raw);validateCollection(input.collection_id);
+      const input={...captureInput.parse(raw),...captureOptions(raw)};validateCollection(input.collection_id);
       if(raw.remote_image!==undefined){try{input.remote_image=normalizeRemoteImage(raw.remote_image);}catch(error){throw fail(400,error.message);}if(raw.browser_post!==undefined||raw.browser_html!==undefined||raw.browser_pixiv!==undefined)throw fail(400,'图片采集不能混入网页作品数据');}
       const urls=sharedUrls(input.text);if(urls.length!==1)throw fail(400,'每次分享请包含一个完整链接');
       const browserHint=getBrowserHint(raw,urls[0]);if(browserHint)input.browser_hint=browserHint;
@@ -420,6 +422,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
       const sameWork=job=>sameCaptureWork(job,sourceKey,input);
       const rank={running:0,queued:1,completed:2,failed:3};
       const original=input.request_id&&(jobs.find(j=>j.request_id===input.request_id)||store.get(stableId(input.request_id)));
+      if(original&&!sameAnnotations(original.input,input))throw fail(409,'该分享编号已提交过不同的收藏或备注，请重新提交');
       const similar=reuse&&store.matching(sourceKey).filter(sameWork).sort((a,b)=>
         rank[a.status]-rank[b.status]||(b.media_progress?.saved||0)-(a.media_progress?.saved||0)||activity(b)-activity(a))[0];
       if(repeat==='check'&&!input.remote_image){
@@ -429,6 +432,7 @@ export function createCaptureManager({ db, dataDir, validateCollection, work, sa
       const confirmed=confirming?(jobs.find(job=>job.id===raw.previous_id)||store.get(raw.previous_id)):null;
       if(confirming&&!confirmed)throw fail(409,'原采集记录已移除，请重新提交链接');
       if(confirmed&&(input.remote_image||!repeatMatches(confirmed,sourceKey,input.collection_id)))throw fail(409,'作品或目标知识库已改变，请重新确认');
+      if(repeat==='resume'&&confirmed&&(input.favorite||input.remark)&&!sameAnnotations(confirmed.input,input))throw fail(409,'继续采集会沿用原收藏和备注，请在入库后修改');
       const activeMatch=confirming&&jobs.find(job=>['running','queued'].includes(job.status)&&repeatMatches(job,sourceKey,input.collection_id));
       if(repeat==='restart'){
         if(original){if(!sameWork(original))throw fail(409,'这次分享编号已用于其他内容');return exposed(original);}

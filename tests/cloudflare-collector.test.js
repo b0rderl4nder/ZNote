@@ -1,5 +1,37 @@
 import test from'node:test';import assert from'node:assert/strict';import{createCollector}from'../addons/connectors/cloudflare/collector.js';
 const id='11111111-1111-4111-a111-111111111111',claim={id,lease:'first-lease',attempt:0,input:{text:'https://example.com/work',collection_id:'library',image_mode:'group',tags:[]}};
+test('collector forwards only validated annotations to capable local endpoints, retaining input after a lost response',async()=>{
+ const f=fixture(),sent=[];
+ const input={...claim.input,remark:' 保留我的备注 ',favorite:true,token:'must-not-pass'};
+ f.setCloud({...claim,input});
+ f.loseCreate();
+ const config={...f,local:async(path,method,data)=>{
+   if(method==='POST'){
+    sent.push(path);assert.equal(path,'/api/captures/annotated');
+    return f.local('/api/captures',method,data);
+   }
+   return f.local(path,method,data);
+ },relay:async(path,method,data)=>{
+   assert.equal(data.annotated_captures,true);
+   assert.doesNotMatch(JSON.stringify(data),/保留我的备注/);
+   return f.relay(path,method,data);
+ }};
+ await createCollector(config).step();
+ await createCollector({...config,state:f.persisted.at(-1)}).step();
+ assert.equal(sent.length,2);assert.equal(f.counts().creates,1);
+ assert.deepEqual(f.inputs[0],{...claim.input,remark:'保留我的备注',favorite:true,request_id:'cf:'+id});
+ assert.deepEqual(f.inputs[0],f.inputs[1]);
+});
+test('a legacy server cannot silently accept an annotated link as a plain capture',async()=>{
+ const f=fixture();
+ f.setCloud({...claim,input:{...claim.input,remark:'还没入库'}});
+ const collector=createCollector({...f,local:async(path,...args)=>{
+  if(path==='/api/captures/annotated')throw Object.assign(Error('接口不存在'),{status:404});
+  return f.local(path,...args);
+ }});
+ await collector.step();const [job]=collector.snapshot().jobs;
+ assert.equal(job.status,'failed');assert.match(job.message,/更新开发机/);assert.equal(f.counts().creates,0);
+});
 function fixture(){let cloudJob={...claim},localJob,creates=0,retries=0,loseCreate=false,loseSync=false;const inputs=[],updates=[],persisted=[];
  const local=async(path,method,input)=>{if(path==='/api/collections')return[{id:'library',name:'选择的知识库'}];if(path==='/api/captures'&&method==='POST'){inputs.push(input);if(!localJob){creates++;localJob={id:'local',status:'queued',message:'等待保存'};}if(loseCreate){loseCreate=false;throw Error('response lost');}return localJob;}if(path==='/api/captures/local/retry'){retries++;localJob={...localJob,status:'queued',message:'等待重试'};return localJob;}if(path==='/api/captures/local')return localJob;throw Error('unexpected local path '+path);};
  const relay=async(path,method,input)=>{assert.equal(path,'/connector/sync');assert.equal(method,'POST');updates.push(input.updates);if(loseSync){loseSync=false;throw Error('cloud offline');}const job=input.can_claim?cloudJob:null;cloudJob=null;return{job};};

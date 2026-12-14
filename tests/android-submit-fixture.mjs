@@ -7,11 +7,14 @@ http.createServer(async(req,res)=>{
  if(req.headers.authorization!=='Bearer zn_'+'d'.repeat(64))return send(res,401,{error:'fixture token required'});
  if(req.url==='/api/me')return send(res,200,{scope:'write'});
  if(req.url==='/api/collections')return send(res,200,{collections:[{id:'photo',name:'摄影参考'},{id:'models',name:'建模学习'}]});
- if(req.url==='/api/captures'&&req.method==='POST'){
-  let raw='';for await(const chunk of req)raw+=chunk;const input=JSON.parse(raw);requests.push(input);if(mode==='unavailable')return send(res,503,{error:'测试服务器暂时不可用'});
+ if(['/api/captures','/api/captures/annotated'].includes(req.url)&&req.method==='POST'){
+  let raw='';for await(const chunk of req)raw+=chunk;const input=JSON.parse(raw);
+  requests.push({...input,fixture_path:req.url});
+  if(mode==='legacy'&&req.url==='/api/captures/annotated')return send(res,404,{error:'not found'});
+  if(mode==='unavailable')return send(res,503,{error:'测试服务器暂时不可用'});
   if(!jobs.has(input.request_id))jobs.set(input.request_id,{id:'submit-'+jobs.size,status:'completed',message:'fixture saved'});const job=jobs.get(input.request_id);
   if(mode==='hang'){held.push({response:res,job});return;}if(mode==='lost'){res.destroy();return;}return send(res,202,job);
  }
  if(req.url.startsWith('/api/captures/'))return send(res,200,{status:'completed',message:'fixture saved'});
  send(res,404,{error:'not found'});
-}).listen(3751,'0.0.0.0',()=>console.log('Submission fixture ready'));
+}).listen(3751,'127.0.0.1',()=>console.log('Submission fixture ready'));

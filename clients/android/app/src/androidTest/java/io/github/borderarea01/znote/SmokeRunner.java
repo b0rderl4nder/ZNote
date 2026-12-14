@@ -11,7 +11,7 @@ import java.util.concurrent.*;
 public class SmokeRunner extends Instrumentation {
     private MainActivity activity;
     private boolean backgroundSubmit; private boolean updateUpgrade; private boolean updateRoutes; private boolean publicUpdates;
-    private boolean connectionImport;
+    private boolean connectionImport, captureOptions;
     private boolean overlayDesign; private boolean biliBackground; private boolean catalogueCache;
     private boolean connectionRoutes;
     private boolean copyPrompt, biliClipDelay, biliCatalogueCopy;
@@ -25,6 +25,7 @@ public class SmokeRunner extends Instrumentation {
     @Override public void onCreate(Bundle args){super.onCreate(args);backgroundSubmit=args!=null&&"true".equals(args.getString("background_submit"));updateRoutes=args!=null&&"true".equals(args.getString("update_routes"));publicUpdates=args!=null&&"true".equals(args.getString("public_updates"));catalogueCache=args!=null&&"true".equals(args.getString("catalogue_cache"));biliBackground=args!=null&&"true".equals(args.getString("bili_background"));updateUpgrade=args!=null&&"true".equals(args.getString("update_upgrade"));connectionImport=args!=null&&"true".equals(args.getString("connection_import"));overlayDesign=args!=null&&"true".equals(args.getString("overlay_design"));connectionRoutes=args!=null&&"true".equals(args.getString("connection_routes"));copyPrompt=args!=null&&"true".equals(args.getString("copy_prompt"));glitchAppearance=args!=null&&"true".equals(args.getString("glitch_appearance"));
         biliClipDelay=args!=null&&"true".equals(args.getString("bili_clip_delay"));
         biliCatalogueCopy=args!=null&&"true".equals(args.getString("bili_catalogue_copy"));
+        captureOptions=args!=null&&"true".equals(args.getString("capture_options"));
         start();}
     private View find(View v,Class<?> type){if(type.isInstance(v))return v;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){View r=find(g.getChildAt(i),type);if(r!=null)return r;}}return null;}
     private Button button(View v,String text){if(v instanceof Button&&((Button)v).getText().toString().equals(text))return(Button)v;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){Button b=button(g.getChildAt(i),text);if(b!=null)return b;}}return null;}
@@ -208,6 +209,7 @@ public class SmokeRunner extends Instrumentation {
         prefs.edit().putString("origin",local).remove("previous_origin").commit();checkpoint("ZNOTE_CONNECTION_IMPORT_PASS");
     }
     @Override public void onStart(){Bundle report=new Bundle();try{
+        if(captureOptions){new CaptureOptionsSmoke(this).run();return;}
         if(backgroundSubmit){new BackgroundSubmitSmoke(this).run();return;}
         if(catalogueCache){new CatalogueSmoke(this).run();return;}
         if(glitchAppearance){new GlitchAppearanceSmoke(this).run();return;}

@@ -1,6 +1,6 @@
 # 在电脑和手机上使用 ZNote
 
-ZNote 的图片、笔记和数据库保存在运行服务的电脑或 NAS 上。客户端连接同一地址，看到同一份内容；手机无需重复导入素材。各平台安装包和验证范围以 [Release 说明](https://github.com/b0rderl4nder/ZNote/releases)为准；本次 [Android 0.10.4](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.4) 单独更新手机端。[Windows 0.10.0](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.0) 仍可下载，macOS 保留此前的预发布客户端。各安装包的内置版本、来源与验收记录随 Release 一起提供。
+ZNote 的图片、笔记和数据库保存在运行服务的电脑或 NAS 上。客户端连接同一地址，看到同一份内容；手机无需重复导入素材。各平台安装包和验证范围以 [Release 说明](https://github.com/b0rderl4nder/ZNote/releases)为准。[Android 0.10.6](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.6) 支持在采集时收藏、写备注。[Windows 0.10.5](https://github.com/b0rderl4nder/ZNote/releases/tag/v0.10.5) 仍可下载，macOS 保留此前的预发布客户端。各安装包的内置版本、来源与验收记录随 Release 一起提供。
 
 Android 采集浮窗使用平滑深色面板，贴边小书签没有像素条纹装饰；连接页和图库外观可以分别跟随已选主题。网页支持简约、毛玻璃、赛博朋克、纸感、建筑故障五种风格。
 
@@ -9,6 +9,12 @@ Android 采集浮窗使用平滑深色面板，贴边小书签没有像素条纹
 GitHub 正式版必须同时满足：安装包内部版本与发布版本一致、当前提交的两平台 CI 成功、安装与运行验收完成、上传文件哈希匹配。`scripts/publish-release.mjs` 根据版本自动选择发布通道：正式版设置为 Latest，beta 标记为预发布且不抢占 Latest。禁止只重命名旧 beta 安装包冒充正式版。
 
 → [下载 Release](https://github.com/b0rderl4nder/ZNote/releases) · [报告问题](https://github.com/b0rderl4nder/ZNote/issues/new/choose) · [交流与建议](https://github.com/b0rderl4nder/ZNote/discussions)
+
+## 采集时收藏或写备注
+
+在复制链接弹出的浮窗或系统分享页，选好知识库后，点亮「加入收藏」或点「添加备注」填写想法，再保存。两项都可留空。图组、视频组会收藏整组，图文笔记只收藏笔记。个人备注会追加到原文，保留作品来源。提交失败后重试会沿用原选项，下一次分享会清空两项。
+
+远程采集页也有这两个选项。自建用户请同时更新知识库服务、连接器与收件箱，旧服务不支持时保留待提交任务，升级后重试即可。书签里的「采集当前作品」继续一键后台提交。分享手机本地图片或视频需要直连知识库。
 
 ## 在安卓手机上更新
 

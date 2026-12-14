@@ -64,6 +64,7 @@ import { registerClipper } from './clipper.js';
 import { createClipperPairing } from './clipper-pair.js';
 import { withSource } from './source.js';
 import { createImportManager } from './imports.js';
+import {appendRemark,uploadFields} from './capture-annotations.js';
 import { createCaptureManager } from './captures.js';
 import { createCaptureInboxReader } from './capture-inbox.js';
 import { captureSettings, saveCaptureSettings } from './capture-settings.js';
@@ -985,6 +986,7 @@ export function createApp({
     const input = itemInput.parse({
       title: fields.title || filenameText(file.originalname),
       content: fields.content || "",
+      favorite: fields.favorite,
       tags,
       collection_id: fields.collection_id || null,
       source_url: fields.source_url || null,
@@ -1044,7 +1046,7 @@ export function createApp({
       if(candidates.length===1)existing=candidates[0];
     }
     if (existing?.deleted_at) throw fail(409, '这张图片已在此知识库的回收站中，请先恢复');
-    if (existing) return sourceDuplicate(existing, input);
+    if (existing) return sourceDuplicate(existing, input, fields.remark);
     const old = db.prepare('SELECT * FROM items WHERE hash=?').get(digest);
     if (old) return { ...insert(input, imageReference(old), fixedId), shared: true };
     const [extension, mime] = formats[metadata.format];
@@ -1102,10 +1104,10 @@ export function createApp({
       fieldSize: 512000,
     },
   });
-  app.post("/api/assets", upload.single("file"), async (req, res) => {
+  app.post(["/api/assets","/api/assets/annotated"], upload.single("file"), async (req, res) => {
     if (!req.file) throw fail(400, "请选择图片");
     try {
-      const item = await saveAsset(req.file, req.body);
+      const item = await saveAsset(req.file, uploadFields(req.body));
       res.status(item.duplicate ? 200 : 201).json(item);
     } finally { await unlink(req.file.path).catch(() => {}); }
   });
@@ -1154,7 +1156,7 @@ export function createApp({
       .status(results.some((r) => r.status === "error") ? 207 : 200)
       .json({ results });
   });
-  function sourceDuplicate(existing, input) {
+  function sourceDuplicate(existing, input, remark) {
     // A collector may enrich source metadata, but never undo user grouping or
     // take an image out of the note that owns its internal reference.
     if (existing.group_manual || existing.group_key?.startsWith('note:')) input = { ...input, group_key: undefined };
@@ -1167,11 +1169,13 @@ export function createApp({
       });
       existing=getItem(existing.id);
     }
-    if (input.source_url) {
-      const updated = withSource({ ...existing, tags: JSON.parse(existing.tags), source_url: input.source_url });
-      if (updated.content === existing.content && JSON.stringify(updated.tags) === existing.tags && existing.source_url) return { ...serialize(existing), duplicate: true };
+    if (input.source_url || input.favorite || remark) {
+      const content = appendRemark(existing.content, remark);
+      const favorite = existing.favorite || Number(!!input.favorite);
+      const updated = withSource({ ...existing, content, tags: JSON.parse(existing.tags), source_url: input.source_url });
+      if (favorite === existing.favorite && updated.content === existing.content && JSON.stringify(updated.tags) === existing.tags && (!input.source_url || existing.source_url)) return { ...serialize(existing), duplicate: true };
       transaction(() => {
-        db.prepare('UPDATE items SET content=?,tags=?,source_url=COALESCE(source_url,?),captured_at=COALESCE(captured_at,?),updated_at=?,version=version+1 WHERE id=?').run(updated.content, JSON.stringify(updated.tags), input.source_url, updated.captured_at, now(), existing.id);
+        db.prepare('UPDATE items SET content=?,tags=?,favorite=?,source_url=COALESCE(source_url,?),captured_at=COALESCE(captured_at,?),updated_at=?,version=version+1 WHERE id=?').run(updated.content, JSON.stringify(updated.tags), favorite, input.source_url, updated.captured_at, now(), existing.id);
         event('item.updated', existing.id);
       });
       existing = getItem(existing.id);
@@ -1192,7 +1196,7 @@ export function createApp({
           ? db.prepare('SELECT * FROM items WHERE hash=? AND collection_id IS ? AND group_key=? AND group_index=? ORDER BY deleted_at IS NOT NULL').get(digest.hash,input.collection_id,input.group_key,input.group_index)
           : db.prepare('SELECT * FROM items WHERE hash=? AND collection_id IS ? ORDER BY deleted_at IS NOT NULL').get(digest.hash, input.collection_id);
         if (existing?.deleted_at) throw fail(409, '此视频已在当前知识库的回收站，请先恢复');
-        if (existing) return sourceDuplicate(existing, input);
+        if (existing) return sourceDuplicate(existing, input, fields.remark);
         const shared = db.prepare('SELECT * FROM items WHERE hash=?').get(digest.hash);
         if (shared) return { ...insert(input, imageReference(shared), fixedId), shared: true };
         const key = randomUUID() + '.' + media.extension;
@@ -1200,11 +1204,11 @@ export function createApp({
         try { return insert(input, { kind: 'video', key, mime: media.mime, bytes: digest.bytes, storedBytes: digest.bytes, width: media.width, height: media.height, hash: digest.hash, codec: 'identity', codecName: media.codec, duration: media.duration },fixedId); }
         catch (e) { await unlink(join(dataDir, 'media', key)).catch(() => {}); throw e; }
       });
-  const videoUpload = multer({ dest: join(dataDir, 'uploads'), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 8, fieldSize: 512000 } });
-  app.post('/api/videos', videoUpload.single('file'), async (req, res) => {
+  const videoUpload = multer({ dest: join(dataDir, 'uploads'), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 10, fieldSize: 512000 } });
+  app.post(['/api/videos','/api/videos/annotated'], videoUpload.single('file'), async (req, res) => {
     if (!req.file) throw fail(400, '请选择视频');
     try {
-      const item = await saveVideo(req.file, req.body);
+      const item = await saveVideo(req.file, uploadFields(req.body));
       res.status(item.duplicate ? 200 : 201).json(item);
     } finally { await unlink(req.file.path).catch(() => {}); }
   });
@@ -1229,7 +1233,7 @@ export function createApp({
   });
   const captureInboxHistory=createCaptureInboxReader(dataDir);
   app.get('/api/captures/inbox',async(req,res)=>res.json(await captureInboxHistory({refreshRemote:req.query.refresh==='true'})));
-  app.post('/api/captures',(req,res)=>res.status(202).json(captures.add(req.body)));
+  app.post(['/api/captures','/api/captures/annotated'],(req,res)=>res.status(202).json(captures.add(req.body)));
   app.post('/api/captures/resolve',async(req,res)=>res.json({plan:await captures.resolve(req.body)}));
   app.get('/api/captures/:id',(req,res)=>res.json(captures.get(req.params.id)));
   app.delete('/api/captures/:id',(req,res)=>res.json(captures.remove(req.params.id)));
